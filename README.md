@@ -37,7 +37,7 @@ workspace.
 
 ```sh
 npm install github:zixip/sdk      # the SDK, in a project
-npm install -g github:zixip/sdk   # the zixip CLI, on your computer
+npm install -g https://github.com/zixip/sdk/tarball/main   # the zixip CLI, on your computer
 ```
 
 - **In a page:** load the browser script. A site hosted by Zixip serves it at `/_zixip/sdk.js`;
@@ -950,7 +950,7 @@ deals, tasks, orders, bookings and the inbox, and nothing else.
 
 ## CLI
 
-`zixip` (`npm install -g github:zixip/sdk`). The API with a key, and so the CLI, works on
+`zixip` (`npm install -g https://github.com/zixip/sdk/tarball/main`). The API with a key, and so the CLI, works on
 every plan.
 
 ```text
