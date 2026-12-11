@@ -1,7 +1,8 @@
 /// <reference types="node" />
 /**
- * What the `zixip` command does (`src/cli.ts` runs it). The key comes from `--api-key`, then
- * `ZIXIP_API_KEY`, then the file `zixip login` writes (`~/.config/zixip/config.json`).
+ * What the `zixip` command does (`src/cli.ts` runs it). The credential comes from `--api-key`, then
+ * `ZIXIP_API_KEY`, then the file `zixip login` writes (`~/.config/zixip/config.json`): a sign-in
+ * through the browser (refreshed as it expires, src/cli-login.ts) or a saved key.
  *
  * Each command lists the flags it takes; anything else is refused. Exit codes: 0 done, 1 the API
  * or the network refused, 2 a mistake in the command. Errors print one line, never a stack trace
@@ -14,6 +15,14 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { VERSION } from './base.ts';
 import { Zixip } from './client.ts';
+import {
+  SignInError,
+  type SignInTokens,
+  browserSignIn,
+  openInBrowser,
+  refreshSignIn,
+  revokeSignIn,
+} from './cli-login.ts';
 import { EntitlementError, ZixipError } from './errors.ts';
 import type { FetchLike } from './http.ts';
 import { deployDir, findSiteDir } from './node.ts';
@@ -22,12 +31,13 @@ import type { Site, SiteDetail } from './resources/sites.ts';
 
 const HELP = `zixip ${VERSION}: your Zixip workspace from the terminal
 
-The API with a key (this CLI, the SDK and REST) works on every Zixip plan, Free included. Create a key
-in the Zixip app: Integrations → AI apps and API keys.
+Works on every Zixip plan, Free included. Sign in once with zixip login: Zixip opens in your
+browser, you pick the workspace and select Allow. No key needed.
 
 Account:
-  zixip login [--api-key <key>]     Saves a key for this computer (asks for it when not given)
-  zixip logout                      Forgets the saved key
+  zixip login                       Signs in through your browser (no key to copy)
+  zixip login --key                 Saves an API key instead (asks for it; or --api-key <key>)
+  zixip logout                      Signs out on this computer and disconnects the sign-in
   zixip whoami                      The key, the workspace, its plan and usage
 
 Sites:
@@ -154,8 +164,10 @@ export interface CliDeps {
   fetch?: FetchLike;
   stdout?: (text: string) => void;
   stderr?: (text: string) => void;
-  /** Reads the key for `login` when no flag gives it. */
+  /** Reads the key for `login --key` when no flag gives it. */
   prompt?: (question: string) => Promise<string>;
+  /** Opens the browser for `login` (default: the system's browser). */
+  openUrl?: (url: string) => void;
 }
 
 interface Context {
@@ -166,6 +178,7 @@ interface Context {
   json: boolean;
   client(): Promise<Zixip>;
   prompt: (question: string) => Promise<string>;
+  openUrl: (url: string) => void;
   fetch: FetchLike | undefined;
   args: Parsed;
 }
@@ -173,6 +186,16 @@ interface Context {
 interface Config {
   apiKey?: string;
   baseUrl?: string;
+  /** A browser sign-in: tokens for the REST API, refreshed as they expire. */
+  signIn?: SignInTokens;
+}
+
+const DEFAULT_BASE_URL = 'https://app.zixip.com/api';
+
+async function writeConfig(file: string, config: Config): Promise<void> {
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  await writeFile(file, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+  await chmod(file, 0o600).catch(() => {});
 }
 
 function defaultConfigFile(env: Record<string, string | undefined>): string {
@@ -235,7 +258,28 @@ function print(ctx: Context, data: unknown, human: () => void) {
 // ── Account ──────────────────────────────────────────────────────────────────────────────────────
 
 async function login(args: Parsed, ctx: Context) {
-  let apiKey = flag(args, 'api-key') ?? ctx.env.ZIXIP_API_KEY?.trim();
+  const baseUrl = flag(args, 'base-url') ?? ctx.env.ZIXIP_BASE_URL?.trim();
+  const withKey = flag(args, 'api-key') ?? (args.flags.has('key') ? '' : undefined);
+  if (withKey === undefined) {
+    // Through the browser, like Claude Code and Cursor: no key to make or paste.
+    const signIn = await browserSignIn({
+      baseUrl: baseUrl ?? DEFAULT_BASE_URL,
+      fetch: ctx.fetch ?? ((input, init) => fetch(input, init)),
+      openUrl: ctx.openUrl,
+      out: ctx.json ? () => {} : ctx.out,
+    });
+    const me = await new Zixip({
+      apiKey: signIn.access,
+      ...(baseUrl ? { baseUrl } : {}),
+      ...fetchOf(ctx),
+    }).whoami();
+    await writeConfig(ctx.configFile, { signIn, ...(baseUrl ? { baseUrl } : {}) });
+    print(ctx, { key: me.key, org: me.org, configFile: ctx.configFile }, () => {
+      ctx.out(`Signed in to ${me.org.name} (${me.key.access}). Saved in ${ctx.configFile}\n`);
+    });
+    return;
+  }
+  let apiKey = withKey || ctx.env.ZIXIP_API_KEY?.trim();
   if (!apiKey) apiKey = await ctx.prompt(`API key (${KEY_HINT}) `);
   if (!apiKey) throw new UsageError(`No key given. ${KEY_HINT}`);
   if (!/^(zx|ut)_(live|test)_/.test(apiKey)) {
@@ -245,13 +289,9 @@ async function login(args: Parsed, ctx: Context) {
         : `That doesn't look like a Zixip API key (zx_live_…). ${KEY_HINT}`,
     );
   }
-  const baseUrl = flag(args, 'base-url') ?? ctx.env.ZIXIP_BASE_URL?.trim();
   const zixip = new Zixip({ apiKey, ...(baseUrl ? { baseUrl } : {}), ...fetchOf(ctx) });
   const me = await zixip.whoami();
-  await mkdir(dirname(ctx.configFile), { recursive: true, mode: 0o700 });
-  const config: Config = { apiKey, ...(baseUrl ? { baseUrl } : {}) };
-  await writeFile(ctx.configFile, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-  await chmod(ctx.configFile, 0o600).catch(() => {});
+  await writeConfig(ctx.configFile, { apiKey, ...(baseUrl ? { baseUrl } : {}) });
   print(ctx, { key: me.key, org: me.org, configFile: ctx.configFile }, () => {
     ctx.out(`Signed in to ${me.org.name} with the key "${me.key.name}" (${me.key.access}).\n`);
     ctx.out(`Saved in ${ctx.configFile}\n`);
@@ -259,9 +299,17 @@ async function login(args: Parsed, ctx: Context) {
 }
 
 async function logout(_args: Parsed, ctx: Context) {
+  const saved = await readConfig(ctx.configFile);
+  if (saved.signIn) {
+    await revokeSignIn(
+      saved.baseUrl ?? DEFAULT_BASE_URL,
+      ctx.fetch ?? ((input, init) => fetch(input, init)),
+      saved.signIn.refresh,
+    );
+  }
   await rm(ctx.configFile, { force: true });
   print(ctx, { configFile: ctx.configFile, removed: true }, () =>
-    ctx.out(`Forgot the saved key (${ctx.configFile}).\n`),
+    ctx.out(`Signed out on this computer (${ctx.configFile}).\n`),
   );
 }
 
@@ -818,7 +866,7 @@ async function orders(args: Parsed, ctx: Context) {
 // ── Commands and errors ──────────────────────────────────────────────────────────────────────────
 
 const COMMANDS: Record<string, CommandSpec> = {
-  login: { run: login },
+  login: { switches: ['key'], run: login },
   logout: { run: logout },
   whoami: { run: whoami },
   deploy: {
@@ -906,12 +954,25 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
         deps.prompt ??
         ((q) =>
           process.stdin.isTTY ? promptHidden(q) : Promise.resolve(readFileSync(0, 'utf8').trim())),
+      openUrl: deps.openUrl ?? ((url) => void openInBrowser(url)),
       async client() {
         const saved = await readConfig(configFile);
-        const apiKey = flag(args, 'api-key') ?? env.ZIXIP_API_KEY?.trim() ?? saved.apiKey;
-        if (!apiKey)
-          throw new UsageError(`No API key. Run zixip login, or set ZIXIP_API_KEY. ${KEY_HINT}`);
         const baseUrl = flag(args, 'base-url') ?? env.ZIXIP_BASE_URL?.trim() ?? saved.baseUrl;
+        let apiKey = flag(args, 'api-key') ?? env.ZIXIP_API_KEY?.trim() ?? saved.apiKey;
+        if (!apiKey && saved.signIn) {
+          let signIn = saved.signIn;
+          // A minute of margin: the access token mustn't run out halfway through a command.
+          if (signIn.expiresAt - Date.now() < 60_000) {
+            signIn = await refreshSignIn(
+              baseUrl ?? DEFAULT_BASE_URL,
+              deps.fetch ?? ((input, init) => fetch(input, init)),
+              signIn.refresh,
+            );
+            await writeConfig(configFile, { ...saved, signIn });
+          }
+          apiKey = signIn.access;
+        }
+        if (!apiKey) throw new UsageError('Not signed in. Run zixip login (or set ZIXIP_API_KEY).');
         return new Zixip({ apiKey, ...(baseUrl ? { baseUrl } : {}), ...fetchOf(ctx) });
       },
     };
@@ -921,6 +982,10 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     if (error instanceof UsageError) {
       err(`${error.message}\n`);
       return 2;
+    }
+    if (error instanceof SignInError) {
+      err(`${error.message}\n`);
+      return 1;
     }
     if (error instanceof ZixipError) {
       err(`${explain(error)}\n`);

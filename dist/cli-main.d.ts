@@ -7,8 +7,10 @@ export interface CliDeps {
     fetch?: FetchLike;
     stdout?: (text: string) => void;
     stderr?: (text: string) => void;
-    /** Reads the key for `login` when no flag gives it. */
+    /** Reads the key for `login --key` when no flag gives it. */
     prompt?: (question: string) => Promise<string>;
+    /** Opens the browser for `login` (default: the system's browser). */
+    openUrl?: (url: string) => void;
 }
 /** Runs the CLI with `argv` (without `node` and the script); resolves to the exit code. */
 export declare function main(argv: readonly string[], deps?: CliDeps): Promise<number>;

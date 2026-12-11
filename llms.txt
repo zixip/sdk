@@ -12,10 +12,10 @@
 
 ## The one-call workflow
 
-1. Pick the way in. MCP (`deploy_site`) works on every plan. The CLI and the SDK need a **write API key** (`zx_live_…`, every plan): Integrations → AI apps and API keys → Create key → Write. Every plan can build a site (Free: 1, Starter: 1, Pro: 3, Business: 20); Free sites are private previews until the workspace upgrades.
+1. Pick the way in. MCP (`deploy_site`) works on every plan. The CLI signs in through the browser with `zixip login` (the person selects Allow; no key). The SDK, and the CLI on a server or in CI, take a **write API key** (`zx_live_…`, every plan): Integrations → AI apps and API keys → Create key → Write. Every plan can build a site (Free: 1, Starter: 1, Pro: 3, Business: 20); Free sites are private previews until the workspace upgrades.
 2. Publish:
    - CLI (any folder with an `index.html`, e.g. a build's `dist/`):
-     `ZIXIP_API_KEY=zx_live_… zixip deploy ./dist --site cafeluna` (the CLI: `npm install -g https://github.com/zixip/sdk/tarball/main`)
+     `zixip login` once, then `zixip deploy ./dist --site cafeluna` (the CLI: `npm install -g https://github.com/zixip/sdk/tarball/main`; on a server, `ZIXIP_API_KEY=zx_live_…` instead of login)
      Without a folder (`zixip deploy --site cafeluna`) it deploys the current folder (or its `dist`/`build` folder). It prints warnings for what won't work on the live site (forms posting elsewhere, `/api/` calls, pasted tags): fix them and deploy again.
      Options: `--name "Café Luna"`, `--spa` (serve index.html for unknown paths), `--private` (only signed-in members of the workspace can open it) or `--public`, `--gtm GTM-XXXXXXX` (Tag Manager; `off` removes it), `--note "…"`, `--skip-unsupported`. `zixip sites` lists sites. On Free, or for a private site, it prints the preview or sign-in link.
    - Code (Node 20+, Bun, Deno, Workers; `@zixip/sdk` after publish):

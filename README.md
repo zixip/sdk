@@ -157,7 +157,8 @@ await deployDir(zixip, 'dist', { site: 'cafeluna', spa: true });
 ```
 
 ```sh
-ZIXIP_API_KEY=zx_live_… zixip deploy ./dist --site cafeluna [--name "Café Luna"] [--spa] [--gtm GTM-XXXXXXX]
+zixip login   # once: signs in through your browser
+zixip deploy ./dist --site cafeluna [--name "Café Luna"] [--spa] [--gtm GTM-XXXXXXX]
 zixip sites
 ```
 
@@ -950,13 +951,16 @@ deals, tasks, orders, bookings and the inbox, and nothing else.
 
 ## CLI
 
-`zixip` (`npm install -g https://github.com/zixip/sdk/tarball/main`). The API with a key, and so the CLI, works on
-every plan.
+`zixip` (`npm install -g https://github.com/zixip/sdk/tarball/main`). Works on every plan. Sign in once
+with `zixip login`: Zixip opens in your browser, you pick the workspace and select Allow, with no
+key to copy (OAuth with PKCE and a loopback address, approved for the REST API; the token refreshes
+itself). Servers and CI pass a key instead: `--api-key` or `ZIXIP_API_KEY`.
 
 ```text
 Account:
-  zixip login [--api-key <key>]     Saves a key for this computer (asks for it when not given)
-  zixip logout                      Forgets the saved key
+  zixip login                       Signs in through your browser (no key to copy)
+  zixip login --key                 Saves an API key instead (asks for it; or --api-key <key>)
+  zixip logout                      Signs out on this computer and disconnects the sign-in
   zixip whoami                      The key, the workspace, its plan and usage
 
 Sites:
@@ -1005,8 +1009,8 @@ Every command takes:
   -v, --version      The version
 ```
 
-- **The key:** `--api-key`, then `ZIXIP_API_KEY`, then the one `zixip login` saved in
-  `~/.config/zixip/config.json`.
+- **The credential:** `--api-key`, then `ZIXIP_API_KEY`, then what `zixip login` saved in
+  `~/.config/zixip/config.json` (the browser sign-in, refreshed before it expires, or a key).
 - **Exit codes:** 0 done, 1 the API or the network refused, 2 a mistake in the command. Unknown
   flags are refused. Errors print one line (`ZIXIP_DEBUG=1` shows the stack).
 - `deploy` prints the preview link for a Free preview and the members' sign-in link for a private

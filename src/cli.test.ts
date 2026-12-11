@@ -55,7 +55,8 @@ describe('arguments and exit codes', () => {
   test('--help says the API is on every plan; no command is a usage error', async () => {
     const help = await run(['--help']);
     expect(help.code).toBe(0);
-    expect(help.out).toContain('works on every Zixip plan');
+    expect(help.out).toContain('every Zixip plan');
+    expect(help.out).toContain('Signs in through your browser');
     expect((await run([])).code).toBe(2);
   });
 
@@ -71,8 +72,7 @@ describe('arguments and exit codes', () => {
   test('without a key it says how to get one', async () => {
     const r = await run(['sites']);
     expect(r.code).toBe(2);
-    expect(r.err).toContain('zixip login');
-    expect(r.err).toContain('Integrations → AI apps and API keys');
+    expect(r.err).toContain('Not signed in. Run zixip login');
   });
 
   test('a plan without the API says so, exit code 1', async () => {
@@ -218,5 +218,114 @@ describe('commands', () => {
     );
     expect(r.err).toBe('');
     expect(r.out).toContain('now serves version 1');
+  });
+});
+
+describe('zixip login through the browser', () => {
+  test('opens the sign-in, waits for Allow on a loopback address, saves and refreshes the tokens', async () => {
+    const file = join(dir, 'browser.json');
+    let asked: URL | undefined;
+    const tokenCalls: URLSearchParams[] = [];
+    let n = 0;
+    const fakeApi: CliDeps['fetch'] = async (url, init) => {
+      const u = new URL(url);
+      if (u.pathname === '/api/oauth/token') {
+        const fields = new URLSearchParams(typeof init.body === 'string' ? init.body : '');
+        tokenCalls.push(fields);
+        n += 1;
+        // The first pair is already expiring, so the next command refreshes it.
+        return Response.json({
+          access_token: `zx_oat_access${n}`,
+          refresh_token: `zx_ort_refresh${n}`,
+          expires_in: n === 1 ? 30 : 3600,
+          token_type: 'Bearer',
+        });
+      }
+      if (u.pathname === '/api/key') {
+        return Response.json({
+          key: {
+            id: 'k1',
+            name: 'Zixip CLI',
+            prefix: 'zx_app_x',
+            access: 'write',
+            permissions: [],
+          },
+          org: { id: ORG, name: 'Cafe Luna', handle: 'cafeluna', brand: 'zixip' },
+        });
+      }
+      if (u.pathname === '/api/oauth/revoke') return new Response(null, { status: 200 });
+      if (u.pathname.endsWith('/usage')) {
+        return Response.json({
+          plan: { code: 'free', name: 'Free' },
+          usage: {},
+          near_limit: [],
+        });
+      }
+      return Response.json({ error: 'not_found', message: 'Not found' }, { status: 404 });
+    };
+    let out = '';
+    const code = await main(['login'], {
+      env: {},
+      configFile: file,
+      stdout: (t) => void (out += t),
+      stderr: () => {},
+      fetch: fakeApi,
+      // The "browser": read the request, then come back to the CLI's loopback with a code.
+      openUrl: (url) => {
+        asked = new URL(url);
+        const back = new URL(asked.searchParams.get('redirect_uri')!);
+        back.searchParams.set('code', 'zx_oac_code');
+        back.searchParams.set('state', asked.searchParams.get('state')!);
+        void fetch(back);
+      },
+    });
+    expect(code).toBe(0);
+    expect(asked?.origin + asked!.pathname).toBe('https://app.zixip.com/api/oauth/authorize');
+    expect(asked?.searchParams.get('client_id')).toBe('https://zixip.com/oauth/cli.json');
+    expect(asked?.searchParams.get('resource')).toBe('https://app.zixip.com/api');
+    expect(asked?.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(asked?.searchParams.get('redirect_uri')).toMatch(
+      /^http:\/\/127\.0\.0\.1:\d+\/callback$/,
+    );
+    expect(tokenCalls[0]?.get('grant_type')).toBe('authorization_code');
+    expect(tokenCalls[0]?.get('code')).toBe('zx_oac_code');
+    expect(tokenCalls[0]?.get('code_verifier')).toMatch(/^[\w-]{43}$/);
+    expect(out).toContain('Signed in to Cafe Luna (write)');
+    const saved = JSON.parse(await readFile(file, 'utf8'));
+    expect(saved.signIn.access).toBe('zx_oat_access1');
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+
+    // The next command trades the expiring pair first and uses the new access token.
+    const seen: string[] = [];
+    const next = await main(['whoami'], {
+      env: {},
+      configFile: file,
+      stdout: () => {},
+      stderr: () => {},
+      fetch: async (url, init) => {
+        seen.push(new Headers(init.headers).get('authorization') ?? '');
+        return fakeApi(url, init);
+      },
+    });
+    expect(next).toBe(0);
+    expect(tokenCalls[1]?.get('grant_type')).toBe('refresh_token');
+    expect(tokenCalls[1]?.get('refresh_token')).toBe('zx_ort_refresh1');
+    expect(seen).toContain('Bearer zx_oat_access2');
+    expect(JSON.parse(await readFile(file, 'utf8')).signIn.refresh).toBe('zx_ort_refresh2');
+
+    // Signing out disconnects the sign-in on Zixip's side and forgets it here.
+    const revoked: string[] = [];
+    await main(['logout'], {
+      env: {},
+      configFile: file,
+      stdout: () => {},
+      stderr: () => {},
+      fetch: async (url, init) => {
+        if (url.endsWith('/oauth/revoke') && typeof init.body === 'string') revoked.push(init.body);
+        return fakeApi(url, init);
+      },
+    });
+    expect(revoked[0]).toContain('token=zx_ort_refresh2');
+    expect(await stat(file).catch(() => null)).toBeNull();
   });
 });
