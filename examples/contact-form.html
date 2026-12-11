@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Contact us</title>
+    <style>
+      body {
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+        max-width: 28rem;
+        margin: 3rem auto;
+        padding: 0 1rem;
+      }
+      form {
+        display: grid;
+        gap: 0.75rem;
+      }
+      label {
+        display: grid;
+        gap: 0.25rem;
+        font-weight: 500;
+      }
+      input,
+      textarea,
+      select,
+      button {
+        font: inherit;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid #ccc;
+        border-radius: 0.5rem;
+      }
+      button {
+        background: #0e8b6c;
+        color: #fff;
+        border: 0;
+        cursor: pointer;
+      }
+      .check {
+        display: flex;
+        gap: 0.5rem;
+        align-items: center;
+        font-weight: 400;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Contact us</h1>
+    <!--
+      Any form with data-zixip-form is sent to your Zixip contacts. Fields named name, email,
+      phone, company and message fill the contact; other fields are kept as answers (labelled by
+      their <label>); a ticked "consent" box records the consent sentence.
+    -->
+    <form
+      data-zixip-form
+      data-zixip-name="Website contact form"
+      data-zixip-tags="website"
+      data-zixip-success="Thanks! We’ll reply within a day."
+    >
+      <label>Name <input name="name" autocomplete="name" /></label>
+      <label>Email <input name="email" type="email" autocomplete="email" required /></label>
+      <label>Phone <input name="phone" type="tel" autocomplete="tel" /></label>
+      <label
+        >Budget
+        <select name="budget">
+          <option>Under $1k</option>
+          <option>$1k–$5k</option>
+          <option>Over $5k</option>
+        </select>
+      </label>
+      <label>Message <textarea name="message" rows="4"></textarea></label>
+      <label class="check"
+        ><input type="checkbox" name="consent" required /> I agree to be contacted about my
+        request.</label
+      >
+      <button>Send</button>
+    </form>
+
+    <!-- On a site hosted by Zixip, load /_zixip/sdk.js instead and leave out publishableKey. -->
+    <script src="https://app.zixip.com/api/sdk.js"></script>
+    <script>
+      // Your publishable key (every plan): Integrations → AI apps and API keys → Publishable.
+      // Trying it locally: open this page with ?key=zx_pub_…&api=http://localhost:5173/api
+      const params = new URLSearchParams(location.search);
+      Zixip.attachForms({
+        publishableKey: params.get('key') ?? 'zx_pub_REPLACE_WITH_YOUR_KEY',
+        clientOptions: params.get('api') ? { baseUrl: params.get('api') } : {},
+      });
+    </script>
+  </body>
+</html>

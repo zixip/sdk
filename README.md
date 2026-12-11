@@ -1,0 +1,1201 @@
+# @zixip/sdk
+
+The official TypeScript SDK and CLI for the Zixip REST API: hosted websites, contacts, tasks,
+deals, links, QR codes, pages, Inventory, orders, analytics and webhooks.
+
+- Publishes whole websites in one call (`zixip.sites.publish`, or `zixip deploy ./dist`), public
+  or members only, at `https://{slug}.zixip.app` with lead capture, analytics and QR codes built
+  in: no domain, database or backend. Made for AI agents too: see [`llms.txt`](llms.txt).
+- Keeps one Inventory of products, prices and stock that menus, shops and sites read live.
+- Works on any website: a publishable key and `Zixip.attachForms()` turn any HTML form into a
+  lead source for the CRM, with no backend.
+- A small browser script (`window.Zixip`, about 1.9 KB gzipped) that loads each feature only when
+  a page uses it.
+- One small dependency (`uqr`, the QR encoder). Otherwise only standard web APIs (`fetch`, `URL`,
+  `AbortController`, WebCrypto).
+- Runs in browsers, Node 20+, Bun, Deno and Cloudflare Workers.
+- Typed requests and responses, auto-pagination, typed errors, retries with idempotency keys,
+  timeouts, cancellation and webhook signature verification.
+
+## Plans and keys
+
+- **Secret API keys** (`zx_live_…`, read or write) are for the REST API, this SDK and the CLI, and
+  work on **every plan** (since 2026-12-11). A custom plan without the API refuses them with 403
+  `entitlement_required` (`EntitlementError`, `error.entitlement === 'api.enabled'`).
+  `zixip.whoami()` (`GET /key`) answers on any plan.
+- **Publishable keys** (`zx_pub_…`) can only add leads (`lead:capture`) and work on **every plan**.
+  Forms on a site hosted by Zixip need no key at all.
+- **The MCP server** (`https://app.zixip.com/api/mcp`, for ChatGPT, Claude, Gemini and other AI
+  apps) works on every plan.
+
+Create keys in the Zixip app: **Integrations → AI apps and API keys**. A key belongs to one
+workspace.
+
+## Install
+
+`@zixip/sdk` 0.1.0 isn't on npm yet; install it from GitHub ([zixip/sdk](https://github.com/zixip/sdk)):
+
+```sh
+npm install github:zixip/sdk      # the SDK, in a project
+npm install -g github:zixip/sdk   # the zixip CLI, on your computer
+```
+
+- **In a page:** load the browser script. A site hosted by Zixip serves it at `/_zixip/sdk.js`;
+  any other website loads `https://app.zixip.com/api/sdk.js`.
+- **Server code:** import `@zixip/sdk` once installed, or call the REST API directly
+  (`https://app.zixip.com/api`, with `Authorization: Bearer <key>`).
+
+Once it's on npm, `npm install @zixip/sdk` (or bun add / pnpm add / yarn add) works the same.
+
+### Entries (after publish)
+
+| Import                | What it has                                                                        |
+| --------------------- | ---------------------------------------------------------------------------------- |
+| `@zixip/sdk`          | The client (`Zixip`), every resource and type, errors, `verifyWebhook`, `qrSvg`    |
+| `@zixip/sdk/webhooks` | `verifyWebhook`, its error and the event types; pulls in nothing else              |
+| `@zixip/sdk/errors`   | The error classes                                                                  |
+| `@zixip/sdk/forms`    | `attachForms`, `attachForm`, `readForm`                                            |
+| `@zixip/sdk/site`     | A hosted site's live Inventory: `siteProducts`, `attachProducts`, `fillProduct`    |
+| `@zixip/sdk/qr`       | `qrSvg`                                                                            |
+| `@zixip/sdk/node`     | `deployDir`, `findSiteDir`, `readSiteDir`, `inspectSiteFiles` (Node, Bun and Deno) |
+
+## Quick start (Node, Bun, Deno, Workers)
+
+Needs a secret key, on any plan (see [Plans and keys](#plans-and-keys)).
+
+```ts
+import { Zixip } from '@zixip/sdk';
+
+const zixip = new Zixip({ apiKey: process.env.ZIXIP_API_KEY });
+
+// Add a contact and schedule a follow-up
+const { id } = await zixip.contacts.create({
+  name: 'Ana Díaz',
+  email: 'ana@example.com',
+  tags: ['fair-2026'],
+});
+await zixip.contacts.followUp(id, {
+  title: 'Send the quote',
+  dueAt: new Date(Date.now() + 86_400_000),
+});
+
+// Every new contact, across all pages
+for await (const contact of zixip.contacts.list({ stage: 'new' })) {
+  console.log(contact.name, contact.email);
+}
+
+// A short link with a QR code
+const link = await zixip.links.create({
+  name: 'Menu',
+  target: { type: 'url', url: 'https://cafe.co/menu' },
+});
+await zixip.links.enableQr(link.id);
+```
+
+More in [`examples/`](examples/): deploy a site, a short link with a QR PNG, contacts, a shop on a
+page, plan usage and a webhook receiver.
+
+### Options
+
+| Option        | Default                     | Description                                                                                           |
+| ------------- | --------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `apiKey`      | none                        | Sent as `Authorization: Bearer <key>`.                                                                |
+| `orgId`       | from the key                | The workspace. With a key it's looked up once (`GET /key`) and cached. Required when using a session. |
+| `baseUrl`     | `https://app.zixip.com/api` | e.g. `http://localhost:3000/api`.                                                                     |
+| `fetch`       | `globalThis.fetch`          | A custom `fetch` (proxies, tests).                                                                    |
+| `timeoutMs`   | `30000`                     | Per attempt.                                                                                          |
+| `maxRetries`  | `2`                         | See [Retries](#retries-and-idempotency).                                                              |
+| `headers`     | `{}`                        | Extra headers on every request.                                                                       |
+| `credentials` | unset                       | `'include'` / `'same-origin'` to send the signed-in session's cookies (Zixip's own app).              |
+
+Every method takes per-call options as its last argument:
+`{ signal, idempotencyKey, timeoutMs, maxRetries, headers }`. Outside browsers every request
+carries `x-zixip-sdk: js/0.1.0`.
+
+```ts
+const { key, org } = await zixip.whoami(); // key.access: 'read' | 'write', key.permissions, org.handle
+const { plan, features, usage, near_limit } = await zixip.usage();
+console.log(plan.name, `${usage.links.used}/${usage.links.limit ?? 'no limit'} links`);
+```
+
+`zixip.usage()` (`GET /orgs/{org}/usage`) returns the plan, what it includes (`features`, with
+`api_keys` for the API), `usage` per resource (`{ used, limit, remaining, percent_used }`; monthly
+quotas add `resets_on`), `near_limit` (80% or more), `over_limit`, `upgrade` (the next plan and
+what it adds), `upgrade_url` (checkout for that plan), `add_ons` (each with `buy_url`) and `manage_plan_url`. Billing details in `plan` are shown only to
+whoever can see the Plan tab (for a key, the person who made it).
+
+## Hosted sites: a website live in one call
+
+A site is your own static files (HTML, CSS, JS, images, fonts) served at
+`https://{slug}.zixip.app`, or on your own domain. Every deploy is a version you can roll back
+to; files are stored by SHA-256, so a redeploy uploads only what changed. Needs a **write key**.
+Every plan can build sites (`sites.max`: Free 1, Starter 1, Pro 3, Business 20); on Free a site is
+a private preview (`state: 'preview'`) until the workspace upgrades. The MCP server (`deploy_site`)
+deploys the same way from an AI app.
+
+```ts
+import { Zixip } from '@zixip/sdk';
+
+const zixip = new Zixip({ apiKey: process.env.ZIXIP_API_KEY });
+const { url, deploy } = await zixip.sites.publish({
+  name: 'Café Luna',
+  slug: 'cafeluna', // found if the workspace has it, created if not
+  files: {
+    'index.html': html,
+    'styles.css': css,
+    'img/logo.png': await readFile('logo.png'), // bytes, strings or Blobs
+  },
+});
+console.log(url, deploy.versionNo, deploy.safety); // https://cafeluna.zixip.app 1 pending
+```
+
+From a folder (Node, Bun, Deno), or from the terminal:
+
+```ts
+import { deployDir } from '@zixip/sdk/node';
+await deployDir(zixip, 'dist', { site: 'cafeluna', spa: true });
+```
+
+```sh
+ZIXIP_API_KEY=zx_live_… zixip deploy ./dist --site cafeluna [--name "Café Luna"] [--spa] [--gtm GTM-XXXXXXX]
+zixip sites
+```
+
+Without a folder, `deploy` uses the
+current one, or its build folder (`dist`, `out`, `build`) when it has no `index.html`. It warns
+about what won't work on a static site: forms that post to another server, calls to `/api/…` or
+`.php`, pasted Tag Manager or Meta Pixel snippets (`inspectSiteFiles` in `@zixip/sdk/node` runs the
+same checks). On Free, or for a private site, it prints the preview or sign-in link.
+
+**Google Tag Manager.** `sites.update(id, { gtmId: 'GTM-XXXXXXX' })` (or `--gtm`) loads the
+container on every page and lets Google Analytics, Google Ads and Meta Pixel send data. A pasted
+snippet is blocked by the site's security policy; use the setting. Available two weeks after the
+workspace was created.
+
+**Our features in the page, with no keys.** Every HTML response of a site carries
+`<meta name="zixip-site">` and `<meta name="zixip-api">`, and the site's own origin is its
+credential for lead capture:
+
+```html
+<form data-zixip-form data-zixip-name="Contact">
+  <input name="name" /> <input name="email" type="email" required />
+  <textarea name="message"></textarea> <button>Send</button>
+</form>
+<div id="qr"></div>
+<script src="/_zixip/sdk.js"></script>
+<script>
+  Zixip.attachForms(); // leads land in Contacts with a follow-up
+  Zixip.use('qr').then(() => {
+    document.querySelector('#qr').innerHTML = Zixip.qrSvg(location.origin);
+  });
+</script>
+```
+
+Views are counted at the edge (`sites.stats(id, { days })`). Your own form code uses
+`Zixip.forSite().leads.capture({ … })`. Public submissions return `{ accepted: true }`. On
+published private sites, the SDK submits through the site's own origin using the visitor's live
+member session.
+
+**Limits:** 200 files, 5 MB each, 25 MB per version, `index.html` required, web file types only
+(`SITE_FILE_TYPES`); the SDK checks them before uploading. **CSP:** a page may only `fetch` and
+post forms to itself and the Zixip API (scripts, styles, images and fonts from any https CDN
+are fine), so third-party form backends don't work: use `data-zixip-form`. A version with
+password or card fields is held for review (`state: 'in_review'`).
+
+`site.state` is one of `live`, `preview` (Free: only through `sites.preview(id)`'s link),
+`empty`, `archived`, `in_review` or `blocked`.
+
+**Your domain:** `domains.add('www.brand.com')`, publish the DNS records, `domains.verify(id)`,
+then `domains.setUse(id, { use: 'site', siteId })`.
+
+**QR codes** anywhere: `qrSvg(data, { color, background, margin, size, modules, finders, ecc,
+logo, frame })` from `@zixip/sdk/qr` (or the root) returns an SVG string, drawn like the
+dashboard's; `zixip.links.qrSvg(linkId)` draws a short link's dynamic code in its saved design.
+
+## Browser modules
+
+The browser script (`/_zixip/sdk.js` on a hosted site, `https://app.zixip.com/api/sdk.js`
+anywhere else) is a small core, about 8.9 KB gzipped, that puts `window.Zixip` on the page (about
+1.9 KB once `qrSvg()` leaves it: it stays in the core, sync, until about 2026-12-22, for sites AI
+apps built calling it directly). Each
+feature is a module fetched from `sdk/` next to the script, once, the first time the page uses it.
+Before this split the script was one 58,960-byte file (20,667 B gzipped).
+
+| Module      | What loads it                                                                                                                     | Functions                                                                                                                   | Size (gzipped) |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `forms`     | `form[data-zixip-form]` in the HTML, a call to `attachForms()`, or `Zixip.use('forms')`                                           | `attachForms()`, `attachForm()`, `readForm()`                                                                               | about 4.3 KB   |
+| `signature` | `input[data-zixip-signature]` in the HTML (sets itself up), or `attachSignatures()`                                               | `attachSignatures()`                                                                                                        | about 1.0 KB   |
+| `products`  | `[data-zixip-product]` or `[data-zixip-products]` in the HTML, a call, or `Zixip.use('products')`                                 | `products()`, `siteProducts()`, `attachProducts()`, `fillProduct()`                                                         | about 1.3 KB   |
+| `booking`   | `[data-zixip-booking]` in the HTML, a call to `attachBooking()`, or `Zixip.use('booking')`                                        | `attachBooking()`                                                                                                           | about 4.2 KB   |
+| `cart`      | `[data-zixip-cart]`, `[data-zixip-add]` or `[data-zixip-cart-count]` in the HTML (sets itself up), a call, or `Zixip.use('cart')` | `attachCart()`, `addToCart()`, `cartQuote()`, `cartCheckout()`, `cartSetup()`, `cartItems()`, `clearCart()`, `setCartQty()` | about 6.5 KB   |
+| `qr`        | `Zixip.use('qr')`                                                                                                                 | `qrSvg()`                                                                                                                   | about 7.1 KB   |
+| `client`    | the first call on `new Zixip({ apiKey })` or `Zixip.forSite()`, or `verifyWebhook()`                                              | the REST client, errors, `verifyWebhook()`                                                                                  | about 12.9 KB  |
+
+- The data attributes start fetching their module as soon as the script runs, so it's usually there
+  by the time the page calls it.
+- `Zixip.use('qr')` or `Zixip.use(['forms', 'products'])` loads modules explicitly and resolves
+  with their exports.
+- `attachForms()`, `attachProducts()`, `products()` and `siteProducts()` return promises.
+  `attachForm()` returns its detach function at once.
+- `qrSvg()`, `readForm()` and `fillProduct()` are synchronous, but only once their module is
+  loaded; called before, they throw an error that says which module to load:
+
+  ```js
+  await Zixip.use('qr');
+  el.innerHTML = Zixip.qrSvg(url);
+  ```
+
+- `Zixip.NotFoundError` and the other error classes answer `instanceof` before the `client` module
+  arrives.
+
+## Inventory: products, prices and stock
+
+One list of products feeds everything: menus, product and shop blocks on pages (linked by
+`productId`), hosted sites (live, no key) and QR labels (counted short links). Prices are in major
+units (`12.5` = $12.50).
+
+```ts
+await zixip.products.create({
+  name: 'Cold brew 1 L',
+  sku: 'CB-1L',
+  price: 12.5,
+  category: 'Coffee',
+  trackStock: true,
+  stock: 40,
+});
+await zixip.products.stock.add(id, -2, 'Sold at the fair'); // ConflictError below zero
+await zixip.products.import([
+  { sku: 'CB-1L', price: 13 },
+  { name: 'Croissant', price: 3.75 },
+]); // by SKU
+await zixip.products.importCsv(csvText, { dryRun: true }); // English, Spanish, Shopify, WooCommerce
+const { label } = await zixip.products.createLabel(id); // needs the product's `url`
+const svg = qrSvg(label.qrText); // import { qrSvg } from '@zixip/sdk/qr'
+```
+
+On a site hosted by Zixip, HTML fills itself in from Inventory (sold-out items hide their Buy
+button):
+
+```html
+<article data-zixip-product="CB-1L">
+  <h3 data-zixip-field="name">Cold brew</h3>
+  <p data-zixip-field="priceText">$12.50</p>
+  <a data-zixip-field="url" data-zixip-buy>Buy</a>
+  <span data-zixip-sold-out hidden>Sold out</span>
+</article>
+<script src="/_zixip/sdk.js"></script>
+<script>
+  Zixip.attachProducts();
+</script>
+```
+
+`await Zixip.products({ category, available })` returns the same data for your own code (ESM:
+`import { siteProducts, attachProducts } from '@zixip/sdk/site'`). CLI: `zixip products import
+stock.csv`, `products export`, `products stock CB-1L -2`.
+
+Pictures from a CSV's image column (or any web address) are downloaded into the workspace:
+
+```ts
+const result = await zixip.products.import([
+  { sku: 'MUG-1', name: 'Mug', price: 9.99, imageUrl: 'https://cdn.example.com/mug.jpg' },
+]);
+const pics = await zixip.products.importImages(result.images); // { added, failed, left }
+await zixip.products.setImageFromUrl(productId, 'https://cdn.example.com/cup.png');
+```
+
+## Pages
+
+`pages.list()` and `pages.get(id)` give every page `share`: its short addresses, best first (a
+`zixip.to` link pointing at it, then names on the workspace's domains). **Always give people
+`share[0]`**, never the page's own zixip.app `url`.
+
+```ts
+const { pages } = await zixip.pages.list();
+console.log(pages[0].title, pages[0].share[0]); // https://zixip.to/cafeluna
+```
+
+Block props are typed for every block type (`PageBlock<'shop'>`, `ShopBlockProps`,
+`MenuBlockProps`, `FormBlockProps`…, generated from the API's schema). Helpers edit one block and
+publish a new version, like the MCP tools of the same names:
+
+```ts
+await zixip.pages.editShop(pageId, { checkout: { via: 'whatsapp', whatsapp: '+573001234567' } });
+await zixip.pages.editMenu(pageId, {
+  sections: [{ name: 'Coffee', items: [{ name: 'Latte', price: '$4.50' }] }],
+});
+await zixip.pages.editForm(pageId, {
+  fields: [{ id: 'name', kind: 'name', label: 'Your name', required: true }],
+});
+await zixip.pages.setTheme(pageId, { preset: 'night', icon: { type: 'emoji', emoji: '☕' } });
+```
+
+Settings left out keep their value. A page without that block gets one at the end; a page with
+several takes `{ blockId }` as the last argument. `setTheme` takes `preset`, `button`, `fill`,
+`font`, `header` and `icon` (`'default'` puts Zixip's favicon back).
+
+### Google reviews
+
+A `reviews` block gives the page "See our reviews on Google" and "Leave a review" buttons for one
+business, from its place id (no rating or review text: Google's terms don't allow storing them).
+Plans cover Free 1, Starter 3, Pro 10 and Business 25 places:
+
+```ts
+const { places } = await zixip.pages.searchPlaces('Café Luna, Bogotá'); // ids only, best first
+const block: PageBlock<'reviews'> = {
+  id: 'reviews1',
+  type: 'reviews',
+  props: { title: 'Café Luna', placeId: places[0].id, write: true },
+};
+```
+
+## Link previews and deep links
+
+When a link is shared in WhatsApp, iMessage, Slack, X, Facebook, LinkedIn or Discord, the card
+shows what the destination says about itself (every plan) or the link's own preview (Pro and
+Business). Deep links open YouTube, Instagram, TikTok, Spotify, WhatsApp, Amazon, Google Maps, X,
+Facebook, LinkedIn or Telegram in the app on phones (Starter and up):
+
+```ts
+await zixip.links.setPreview(linkId, {
+  title: 'Spring menu',
+  description: 'New dishes',
+  image: '',
+});
+await zixip.links.setDeepLink(linkId, true);
+const { preview, deepLink } = await zixip.links.sharing(linkId);
+```
+
+## Sales: a shop on a page
+
+A `shop` block on a page shows Inventory live (all products, a category, or a pick) with prices
+and stock. Visitors fill a cart; "Order" records the order and sends them to the shop's checkout:
+WhatsApp, a text message, your own payment page or email. Zixip never takes the payment. Orders
+need `lead:read` to read and `lead:write` to move:
+
+```ts
+const fresh = await zixip.orders.list({ status: 'new' }).toArray();
+await zixip.orders.setStatus(fresh[0].id, 'confirmed'); // counted stock goes out of Inventory
+await zixip.orders.setStatus(fresh[0].id, 'cancelled'); // and comes back
+const { orders, revenue, top } = await zixip.orders.summary({ days: 30 });
+```
+
+CLI: `zixip orders`, `orders confirm 12`, `orders paid 12`, `orders cancel 12`.
+
+### Payments, delivery, coupons and variants
+
+Shops can take payments online on the seller's **own Stripe account** (Starter and up): the owner
+connects it in the dashboard (Sales → Payments & delivery), buyers pay on Stripe-hosted Checkout
+and the money goes straight to them. Zixip never holds it and adds no fee. Online orders arrive in
+Sales once paid (`channel: 'online'`, `payment: 'paid'`); refunds are made in Stripe and the order
+follows. Webhooks: `order.paid`, `order.refunded`. Zixip only provides the software: the seller contracts with
+Stripe directly, and disputes, chargebacks, refunds, fees and taxes are between them, their buyer and
+Stripe (Terms, "Online payments").
+
+```ts
+await zixip.shop.updateSettings({
+  online: 'also', // Pay now next to the shop's own channel ('only', or 'off')
+  delivery: true,
+  deliveryFee: 5,
+  deliveryCurrency: 'USD',
+  pickup: true,
+  pickupNote: 'Calle 10 #5-20, 9am–6pm',
+});
+await zixip.shop.coupons.create({ code: 'SPRING', kind: 'percent', percent: 15, maxUses: 100 });
+await zixip.products.setVariants(tee.id, [
+  { options: { Size: 'S' }, sku: 'TEE-S', stock: 4 },
+  { options: { Size: 'M' }, sku: 'TEE-M', stock: 6, price: 22 },
+]);
+const paidOnline = await zixip.orders.list({ payment: 'paid' }).toArray();
+```
+
+On a hosted site, the `cart` module adds a cart that checks out the same way (see
+[Browser modules](#browser-modules) and `llms.txt`).
+
+## Bookings: appointments
+
+Services, staff hours and settings live in the workspace; open times come from the API, and a
+`booking` block on a page (or `Zixip.attachBooking()` on a hosted site) lets people book. Each
+booking becomes a CRM contact; the customer gets emails with a calendar file and a link to
+change or cancel. Reading needs `lead:read`, the rest `lead:write`:
+
+```ts
+const haircut = await zixip.bookings.createService({
+  name: 'Haircut',
+  durationMinutes: 45,
+  price: { amount: 40, currency: 'USD' },
+});
+const { days } = await zixip.bookings.slots({ serviceId: haircut.id, from: '2026-12-10', days: 7 });
+const booking = await zixip.bookings.create({
+  serviceId: haircut.id,
+  start: days[0].slots[0],
+  name: 'Ana',
+  email: 'ana@example.com',
+});
+await zixip.bookings.reschedule(booking.id, { start: days[1].slots[0] });
+await zixip.bookings.cancel(booking.id, { reason: 'Sick' });
+const upcoming = await zixip.bookings.list({ view: 'upcoming' }).toArray();
+```
+
+On a hosted site, no key and no extra cost for pages that don't book:
+
+```html
+<div data-zixip-booking></div>
+<script src="/_zixip/sdk.js"></script>
+<script>
+  Zixip.attachBooking();
+</script>
+```
+
+Webhooks: `booking.created`, `booking.rescheduled`, `booking.cancelled`. Limits per plan: services
+(Free 1, Starter 10, Pro 50, Business 200), staff (1, 1, 3, 10) and bookings a month (20, 200,
+1,000, 5,000).
+
+## On any website: publishable keys
+
+A **publishable key** (`zx_pub_…`) can only add leads, so it's made to sit in a public page, and it
+works on every plan. Create one in **Integrations → AI apps and API keys** (choose Publishable),
+and lock it to your website (`https://shop.example`) so other sites can't use it.
+
+**No code: wire any HTML form.** Fields named `name`, `email`, `phone`, `company` and `message`
+fill the contact; any other field is kept as an answer, labelled by its `<label>`; a ticked
+`consent` box records the consent sentence; a checked `newsletter` box (never pre-ticked) subscribes
+them to your newsletters. People who send it show up in Contacts, with their
+message on the timeline and a follow-up booked for whoever made the key.
+
+```html
+<form data-zixip-form data-zixip-name="Contact page" data-zixip-tags="website">
+  <input name="name" placeholder="Name" />
+  <input name="email" type="email" placeholder="Email" required />
+  <textarea name="message"></textarea>
+  <button>Send</button>
+</form>
+<script src="https://app.zixip.com/api/sdk.js"></script>
+<script>
+  Zixip.attachForms({ publishableKey: 'zx_pub_…' });
+</script>
+```
+
+`data-zixip-success` / `data-zixip-error` set the messages shown under the form; the form also
+fires `zixip:success` and `zixip:error` events. A hidden honeypot field is added for bots. A full
+example page is in [`examples/contact-form.html`](examples/contact-form.html).
+
+**Files and signatures.** An `<input type="file">` in the form sends its file (up to 3 per form:
+photos, PDF, Word/PowerPoint/Excel, text, CSV; the bytes decide the type, and programs or files
+with macros are refused; the plan sets the largest size). A signature is a text input marked
+`data-zixip-signature`: the `signature` module adds a pad to draw on before it, and typing the
+full name stays the accessible way to sign. What signing agrees to goes in an element marked
+`data-zixip-agreement`. Zixip keeps the files privately (the team downloads them through
+short-lived links: `zixip.formFiles.link(id)`) and each signature as an SVG with the time, a
+keyed hash of the IP and the text agreed to.
+
+```html
+<form data-zixip-form data-zixip-name="Waiver">
+  <input name="email" type="email" required />
+  <label for="photo">A photo of your ID</label>
+  <input id="photo" name="photo" type="file" accept=".jpg,.png,.pdf" />
+  <p data-zixip-agreement>I accept the waiver and the house rules.</p>
+  <label for="sig">Signature</label>
+  <input id="sig" name="signature" data-zixip-signature required placeholder="Your full name" />
+  <button>Send</button>
+</form>
+```
+
+**Your own form code** (React, Vue, anything; after publish):
+
+```ts
+import { Zixip } from '@zixip/sdk';
+
+const zixip = new Zixip({ apiKey: 'zx_pub_…' });
+await zixip.leads.capture({
+  name: 'Ana',
+  email: 'ana@example.com',
+  message: 'Do you ship to Medellín?',
+  fields: { Budget: '$1k–$5k' },
+  tags: ['landing'],
+});
+// or, with your own form element:
+import { attachForm } from '@zixip/sdk/forms';
+attachForm(formElement, { client: zixip, onSuccess, onError });
+```
+
+Guards on publishable keys: they can't read or change anything else (every other call is 403),
+a key locked to websites refuses other sites' pages (`origin_not_allowed`), each visitor gets 10
+submissions per 10 minutes (`RateLimitError`), and your plan's contact limit holds
+(`LimitReachedError`).
+
+## In the browser (secret keys)
+
+The API answers cross-origin calls made with any API key (CORS `*`, no cookies), so the full
+client works from any page. But anything in a public page can be read by anyone who opens it,
+and a read key can read your contacts. So:
+
+- **Public pages:** use a publishable key (above).
+- **Internal tools and dashboards** (behind your own login): a read or write key is fine, or
+  better, call your own server and keep the key there.
+- **Write keys stay server-side**, always: environment variables, secret stores, Workers
+  secrets. Revoke a leaked key in **Integrations → AI apps and API keys**; its requests fail at
+  once.
+
+With the script tag, `new Zixip({ apiKey })` loads the `client` module on its first call:
+
+```html
+<script src="https://app.zixip.com/api/sdk.js"></script>
+<script>
+  const zixip = new Zixip({ apiKey: 'zx_live_…' }); // behind your own login only
+  zixip.analytics.scans({ days: 7 }).then((stats) => console.log(stats.total));
+</script>
+```
+
+Any key can also be locked to websites when it's created (`allowedOrigins`): requests without a
+matching `Origin` header, including from servers, are then refused.
+
+## What a key can do
+
+| Key access | Permissions                                                                                                           |
+| ---------- | --------------------------------------------------------------------------------------------------------------------- |
+| `public`   | `lead:capture` only (`leads.capture`): safe in a public page, every plan                                              |
+| `read`     | `link:read`, `page:read`, `lead:read`, `analytics:read`                                                               |
+| `write`    | read + `link:write`, `link:publish`, `page:write`, `page:publish`, `lead:write`, `lead:capture`, `integration:manage` |
+
+A key's permissions are also limited to what its creator can still do. Read and write keys work on
+every plan (since 2026-12-11). A few things need a signed-in session in Zixip's own app instead: the CSV
+exports (`contacts.exportCsv`, `pages.responses.exportCsv`, which need `lead:export`),
+`leadEmails.set`, and the resources under [Internal](#internal-signed-in-zixip-app-only).
+Deleting a workspace or an account is never in the SDK: the owner does it in person in Settings
+→ Danger zone.
+
+## Exporting your data
+
+Everything at once, as one ZIP of CSV and JSON (contacts, form responses, deals, tasks, orders,
+products, links, pages, sites, the team, daily analytics), built in the background and kept for
+2 days. A read key is enough; a key's export lists teammates by name and role, without emails.
+One at a time per workspace, up to 10 a day.
+
+```ts
+const zip = await zixip.exports.createAndDownload(); // asks, waits, downloads
+await Bun.write('zixip-export.zip', zip);
+
+// Or step by step
+const job = await zixip.exports.create();
+const done = await zixip.exports.get(job.id); // pending → running → ready (or failed)
+const bytes = await zixip.exports.download(done.id);
+```
+
+One area at a time, straight away: `deals.exportCsv()`, `tasks.exportCsv()`, `orders.exportCsv()`
+(`lead:read`), `pages.export(id)` (`page:read`, a page's content as JSON), `products.exportCsv()`,
+and with a session `contacts.exportCsv()` and `pages.responses.exportCsv(id)`.
+
+## Pagination
+
+Paginated lists return a `PagePromise`: await it for one page, or iterate it for every item.
+
+```ts
+const page = await zixip.contacts.list({ tag: 'vip' });
+page.data; // Contact[] (50 per page)
+page.hasMore; // boolean
+page.nextCursor; // pass as `cursor` to continue, or let the iterator do it
+page.total; // extra fields of the endpoint (total, canWrite, …)
+
+for await (const task of zixip.tasks.list({ view: 'overdue' })) console.log(task.title);
+
+const first200 = await zixip.contacts.list({ sort: 'created' }).toArray({ limit: 200 });
+
+for await (const p of zixip.deals.list().pages()) console.log(p.data.length);
+```
+
+Nothing is requested until you await or iterate. Paginated: `contacts.list`, `tasks.list`,
+`deals.list`, `products.list`, `orders.list`, `links.listPaged`, `analytics.events` and
+`pages.responses.list`. Other lists return everything at once: `links.list()` is a `Link[]` (it
+follows every page for you), `pages.list()` is `{ pages, max, … }`, `sites.list()` is
+`{ sites, … }`.
+
+## Errors
+
+Every error extends `ZixipError` (`status`, `code`, `message`, `details`, `requestId`). Branch on
+the class or on `code`, not on `message`. `error.reason` and `error.field` read `details.reason`
+(e.g. `mail_not_configured`, `bounce`) and `details.field` when the API gives them.
+
+| Class                 | When                                                                                           |
+| --------------------- | ---------------------------------------------------------------------------------------------- |
+| `ValidationError`     | 400/422 `invalid_input` (`details` has the issues), 413 `too_large`, 415                       |
+| `AuthenticationError` | 401: missing, unknown, revoked or expired key (`invalid_api_key`)                              |
+| `PermissionError`     | 403 `forbidden`: the key or member lacks the permission                                        |
+| `EntitlementError`    | 403 `entitlement_required`: the plan lacks a feature (`error.entitlement`, e.g. `api.enabled`) |
+| `NotFoundError`       | 404: no such thing in this workspace                                                           |
+| `ConflictError`       | 409 `conflict`, `duplicate_command`                                                            |
+| `LimitReachedError`   | 409 `limit_reached`: a plan limit is used up (a `ConflictError`)                               |
+| `RateLimitError`      | 429 after retries (`error.retryAfter` in seconds)                                              |
+| `ServerError`         | 5xx                                                                                            |
+| `ApiConnectionError`  | No response (network, DNS, CORS)                                                               |
+| `TimeoutError`        | Took longer than `timeoutMs` (an `ApiConnectionError`)                                         |
+
+```ts
+import { ConflictError, EntitlementError } from '@zixip/sdk';
+
+try {
+  await zixip.contacts.create({ email: 'ana@example.com' });
+} catch (error) {
+  if (error instanceof ConflictError) {
+    const { contactId } = error.details as { contactId: string }; // already a contact
+  } else if (error instanceof EntitlementError) {
+    console.log('The plan lacks', error.entitlement); // e.g. 'routing.rules' (A/B tests are Business)
+  } else throw error;
+}
+```
+
+Quote `error.requestId` when reporting a problem.
+
+## Retries and idempotency
+
+- **With an API key**, the SDK sends an `Idempotency-Key` (a UUID) on every `POST` and `PATCH`.
+  The API runs a keyed write once and answers a repeat of the same request within an hour with the
+  first answer (header `idempotent-replayed: true`). The same key on a different request is a 422.
+- **Retried:** 429 (waiting `retry-after`), 502, 503, 504, network errors and timeouts, and 409
+  `request_in_progress` (the first try with that key is still running), always with the same key.
+  `GET`, `PUT` and `DELETE` are retried the same way.
+- **With a session** (cookies), only `links.create`, `pages.create` and creating a workspace
+  honour the key; other `POST`s and `PATCH`es aren't retried after a 5xx or a network error.
+- A create retried after its response was lost returns the original 201, not 409
+  `duplicate_command`.
+- Waits back off exponentially with jitter (0.5 s, 1 s, 2 s … up to 8 s). `maxRetries` (default 2) caps the attempts; a `retry-after` longer than a minute throws `RateLimitError` instead.
+
+Pass your own `idempotencyKey` only to dedupe across processes (a job queue that may run twice):
+
+```ts
+await zixip.links.create(input, { idempotencyKey: job.id }); // a UUID
+```
+
+Timeouts and cancellation:
+
+```ts
+const controller = new AbortController();
+setTimeout(() => controller.abort(), 5_000);
+await zixip.analytics.breakdown(
+  { interval: 'ytd' },
+  { signal: controller.signal, timeoutMs: 60_000 },
+);
+```
+
+## Webhooks
+
+Add an endpoint and keep its secret:
+
+```ts
+const { id, secret } = await zixip.webhooks.create({
+  url: 'https://example.com/hooks/zixip',
+  description: 'CRM sync',
+  events: ['lead.created', 'contact.created', 'task.completed', 'deal.stage_changed'],
+});
+await zixip.webhooks.test(id); // sends a `webhook.test` delivery
+```
+
+Deliveries are signed per [Standard Webhooks](https://www.standardwebhooks.com/). Verify them with
+the **raw** body (not re-serialized JSON); `verifyWebhook` checks the signature (constant time, any
+of several space-separated signatures) and that the timestamp is within 5 minutes, then returns
+the typed event. It throws `WebhookVerificationError` otherwise. Deliveries may repeat: dedupe on
+the `webhook-id` header. `@zixip/sdk/webhooks` has `verifyWebhook` alone, for a small receiver.
+
+Events: `lead.created`, `contact.created`, `task.created`, `task.completed`, `deal.created`,
+`deal.stage_changed`, `order.created` (a shop order: lines, total, buyer), `booking.created`,
+`booking.rescheduled`, `booking.cancelled`, `broadcast.sent` (a newsletter finished: counts, no
+recipients), `contact.unsubscribed`, and `webhook.test`.
+Payloads are `{ type, timestamp, data }` with snake_case `data` (see the `WebhookEvent` type).
+
+**Hono, Cloudflare Workers, Bun, Deno**
+
+```ts
+import { WebhookVerificationError, verifyWebhook } from '@zixip/sdk/webhooks';
+
+app.post('/hooks/zixip', async (c) => {
+  try {
+    const event = await verifyWebhook({
+      payload: await c.req.text(),
+      headers: c.req.raw.headers,
+      secret: c.env.ZIXIP_WEBHOOK_SECRET,
+    });
+    if (event.type === 'lead.created') console.log(event.data.fields, event.data.contact?.email);
+    return c.body(null, 204);
+  } catch (error) {
+    if (error instanceof WebhookVerificationError) return c.text('Invalid signature', 401);
+    throw error;
+  }
+});
+```
+
+**Express**
+
+```ts
+import express from 'express';
+import { verifyWebhook } from '@zixip/sdk/webhooks';
+
+app.post('/hooks/zixip', express.raw({ type: 'application/json' }), async (req, res) => {
+  try {
+    const event = await verifyWebhook({
+      payload: req.body,
+      headers: req.headers,
+      secret: process.env.ZIXIP_WEBHOOK_SECRET!,
+    });
+    // handle event…
+    res.sendStatus(204);
+  } catch {
+    res.sendStatus(401);
+  }
+});
+```
+
+**Plain Workers `fetch` handler**
+
+```ts
+export default {
+  async fetch(request: Request, env: { ZIXIP_WEBHOOK_SECRET: string }) {
+    const event = await verifyWebhook({
+      payload: await request.text(),
+      headers: request.headers,
+      secret: env.ZIXIP_WEBHOOK_SECRET,
+    });
+    return new Response(null, { status: 204 });
+  },
+};
+```
+
+A full receiver is in [`examples/webhook-receiver.ts`](examples/webhook-receiver.ts).
+
+## CRM: tasks, follow-ups, deals & activities
+
+Contacts carry `nextFollowUpAt` and `openTasks`; `contacts.get` also returns the contact's
+`tasks` and `deals`. Instants (`dueAt`, `remindAt`, `at`) accept a `Date` or an ISO string with an
+offset. Every write resolves to the task or deal as it is now.
+
+**Tasks and follow-ups**
+
+```ts
+// Schedule a follow-up for a contact (a `follow_up` task)
+const task = await zixip.contacts.followUp(contactId, {
+  title: 'Send the quote',
+  dueAt: '2026-12-04T15:00:00-05:00',
+  remindAt: '2026-12-04T14:00:00-05:00',
+});
+
+// Or any task, about a contact and/or a deal
+await zixip.tasks.create({ title: 'Prepare the demo', kind: 'meeting', priority: 'high', dealId });
+
+// The to-do list: open (default), overdue, today, upcoming, unscheduled, done, all
+for await (const t of zixip.tasks.list({ view: 'today', tz: 'America/Bogota' }))
+  console.log(t.title, t.contact?.name);
+const counts = await zixip.tasks.counts(); // { open, overdue, today, upcoming, unscheduled, doneThisWeek }
+
+// Finish it, note the outcome and schedule the next touch in one step
+const { followUp } = await zixip.tasks.complete(task.id, {
+  outcome: 'Sent the quote',
+  followUp: { title: 'Ask about the quote', dueAt: new Date(Date.now() + 3 * 86_400_000) },
+});
+await zixip.tasks.reopen(task.id);
+await zixip.tasks.update(task.id, { dueAt: null }); // someday
+```
+
+`assignee` filters take `me` (the signed-in person; nothing for an API key), `none` or a user id
+from `zixip.crm.members()`. Tasks created with an API key are unassigned unless you pass
+`assigneeId`.
+
+**Deals**
+
+```ts
+const deal = await zixip.deals.create({
+  title: 'Website redesign',
+  value: 1800,
+  currency: 'USD',
+  contactId,
+});
+await zixip.deals.move(deal.id, 'proposal');
+await zixip.deals.win(deal.id); // winning a deal wins its contact
+await zixip.deals.lose(otherId, 'Went with a competitor');
+
+const board = await zixip.deals.pipeline(); // per stage: count and value per currency (raw, weighted)
+board.last30Days; // { won, lost, winRate, wonValues: [{ currency, value }] }
+const open = await zixip.deals.list({ stage: 'open', owner: 'none' }).toArray();
+const { deal: d, tasks } = await zixip.deals.get(deal.id);
+```
+
+Stages: `lead`, `qualified`, `proposal`, `negotiation`, `won`, `lost`. Values are in the
+currency's major unit (1250.5 = $1,250.50), two decimals at most.
+
+**Logged activities** (calls, emails, meetings, messages, visits)
+
+```ts
+const { activity, contact } = await zixip.contacts.activities.log(contactId, {
+  type: 'call',
+  body: 'No answer',
+  outcome: 'Left a voicemail',
+  completeTaskId: task.id, // finishes the task this call was for
+  followUp: { title: 'Call again', dueAt: '2026-12-05T10:00:00-05:00' },
+});
+await zixip.contacts.activities.logEmail(contactId, 'Sent the brochure', { dealId });
+
+// Activities are edited and deleted like notes
+await zixip.contacts.notes.edit(contactId, activity.id, 'No answer, line busy');
+await zixip.contacts.notes.delete(contactId, activity.id);
+```
+
+A first logged touch moves a `new` contact to `contacted`.
+
+## CRM email
+
+Email a contact from the CRM, one to one: it goes out from your team, and their reply lands on
+the contact's timeline. Sending needs `lead:write` (a write key) and the plan's email allowance.
+
+```ts
+const email = await zixip.contacts.emails.send(contactId, {
+  subject: 'Your quote',
+  body: 'Hi Omar,\n\nHere it is: https://cafeluna.com/quote\n\nAna',
+  completeTaskId: task.id, // optional: the follow-up this email finishes
+});
+email.status; // 'queued' until submission starts. 'unconfirmed' means the provider may have accepted it.
+
+const thread = await zixip.contacts.emails.list(contactId); // both ways, newest first
+await zixip.contacts.emails.reply(contactId, thread[0].id, {
+  subject: 'Re: Your quote',
+  body: '…',
+});
+```
+
+- **Plain text in, text and HTML out.** Links in `body` become clickable. The recipient sees
+  `fromName` (default "{your name} at {workspace}"; with an API key, the workspace's name).
+- **Replies come back to the CRM.** Every email carries a private reply-to address; the
+  contact's answer is saved as an `in` email (`status: 'received'`, `inReplyToId` set) and shows
+  on the timeline as an `email` event. When a teammate sent the original (the app, or Claude
+  through MCP on their behalf), they also get the reply in their inbox; an API key has no inbox.
+- **Status:** `queued` → `sent` → `delivered`; `bounced` or `complained` when the recipient's
+  server or the person refused it; `failed` with `error: 'suppressed' | 'failed'`.
+- **Timeline:** sending writes an `email` event (`{ emailId, direction, subject, snippet }`),
+  moves a `new` contact to `contacted`, and `contacts.get` returns the contact's `emails`.
+
+**Sender domains.** Without one, mail goes from the workspace's shared address
+(`settings.defaultFrom`, e.g. `cafeluna@mail.zixip.com`). To send as `ana@cafeluna.com`, add the
+domain and publish its workspace-specific TXT record and three DKIM CNAME records (needs
+`integration:manage`; write keys have it):
+
+```ts
+const { id, records } = await zixip.mail.domains.add('cafeluna.com');
+// Publish every returned record, including the TXT record for this registration.
+const domain = await zixip.mail.domains.check(id); // status: 'pending' | 'verified' | 'failed'
+await zixip.contacts.emails.send(contactId, { subject, body, from: 'ana@cafeluna.com' });
+await zixip.mail.domains.remove(id);
+```
+
+**Limits and suppression.**
+
+```ts
+const { usage, defaultFrom, domains, enabled } = await zixip.mail.settings();
+usage; // { sentThisMonth, monthlyMax, domains, domainsMax }
+```
+
+- `mail.monthly_max` emails per calendar month (UTC) and `mail.domains.max` sender domains per
+  plan; at most 100 emails an hour per workspace. Over either: `LimitReachedError`.
+- An address that bounced permanently, or whose owner marked an email as spam, is suppressed:
+  sending to it is a `ConflictError` with `error.reason` `bounce` or `complaint`.
+- A contact without an email is a `ValidationError` with `error.field === 'to'`; a `from` on a
+  domain that isn't verified, `error.field === 'from'`.
+- `enabled: false` means email isn't set up on this server: sending is a `PermissionError` with
+  `error.reason === 'mail_not_configured'`.
+- With an API key, a send is retried with the same `Idempotency-Key`, so a lost response never
+  sends it twice. With a session it isn't retried after a 5xx or a network error.
+
+## Newsletters
+
+One email to every **subscribed** contact in an audience: any of these tags, AND any of these
+stages, AND any of these sources. Writing and sending needs `mail:broadcast` (Owners, Admins, write
+keys); reading, `lead:read`.
+
+```ts
+// Only people who agreed: a form's newsletter checkbox, or your word that they agreed elsewhere.
+await zixip.contacts.setMarketing([anaId, omarId], 'subscribed', { attest: true });
+await zixip.broadcasts.updateSettings({ postalAddress: 'Calle 10 #5-20, Medellín' });
+
+const draft = await zixip.broadcasts.create({
+  subject: 'December news',
+  preheader: 'We open late on Fridays',
+  body: 'Hi {{first_name}},\n\n# Late Fridays\n\n- Open until 11 pm\n\n[See the menu](https://zixip.to/menu)',
+  audience: { tags: ['regulars'] },
+});
+await zixip.broadcasts.audience({ tags: ['regulars'] }); // { count, importedLeftOut }
+await zixip.broadcasts.test(draft.id); // signed-in people only
+await zixip.broadcasts.start(draft.id, { at: '2026-12-15T14:00:00Z' }); // or now
+const { stats, links } = await zixip.broadcasts.get(draft.id);
+```
+
+- The body is plain text with `# heading`, `- bullet`, `**bold**`, `[Button](https://…)` alone on
+  a line (a button) and `{{first_name}}`, inside one designed template with your workspace's name,
+  accent color, postal address (required) and a one-click unsubscribe link.
+- No open tracking. `links` counts human clicks on your own short links in the body.
+- Limits: `mail.broadcasts.monthly_max` newsletter emails a month (Free 0, Starter 2,000, Pro
+  10,000, Business 50,000), apart from one-to-one email; from the shared address a newsletter
+  reaches up to 100 people (verify your domain for more); a new workspace sends 20 emails a day.
+- `cancel(id)` puts a scheduled newsletter back to a draft or stops one that is sending.
+
+## Pipeline stages and the shared inbox
+
+```ts
+const { stages } = await zixip.contactStages.list(); // new, contacted, qualified, won, lost + yours
+await zixip.contactStages.create({ label: 'Proposal sent', before: 'won' }); // key: proposal_sent
+await zixip.contacts.setStage(contactId, 'proposal_sent');
+await zixip.contactStages.archive('qualified', { moveTo: 'proposal_sent' });
+
+const open = await zixip.inbox.list({ assignee: 'unassigned' }); // form messages, replies, bookings
+await zixip.inbox.assign([open.data[0].id], teammateId);
+await zixip.inbox.setStatus([open.data[0].id], 'done');
+```
+
+Changing stages needs `crm:manage` (Owners, Admins). The **Sales** role (`sales`) works contacts,
+deals, tasks, orders, bookings and the inbox, and nothing else.
+
+## CLI
+
+`zixip` (`npm install -g github:zixip/sdk`). The API with a key, and so the CLI, works on
+every plan.
+
+```text
+Account:
+  zixip login [--api-key <key>]     Saves a key for this computer (asks for it when not given)
+  zixip logout                      Forgets the saved key
+  zixip whoami                      The key, the workspace, its plan and usage
+
+Sites:
+  zixip deploy [dir] --site <slug>  Publishes a folder at https://<slug>.zixip.app
+        [--name <name>] [--spa] [--private|--public] [--gtm <id>|off] [--note <text>]
+        [--skip-unsupported]
+  zixip sites                       Lists the sites
+  zixip sites versions <slug>       A site's versions, newest first
+  zixip sites rollback <slug> [<n>] Serves version n again (default: the one before)
+  zixip sites visibility <slug> public|private
+
+Links and QR codes:
+  zixip links                       Lists the links
+  zixip links create <url> [--name <name>]
+  zixip links set <link> <url>      Changes where a link goes (by id, code or name)
+  zixip qr <link> [--png] [-o <file>]
+      The link's QR code in its saved design: SVG (default, drawn here) or PNG. Without -o,
+      writes <code>.svg / <code>.png.
+
+Pages:
+  zixip pages                       Lists the pages with their short addresses
+  zixip pages get <id|slug>         One page: its short addresses and blocks
+
+Contacts:
+  zixip contacts [--q <text>] [--limit <n>]
+  zixip contacts add --email <email> [--name <name>] [--phone <phone>] [--company <c>]
+        [--tag <tag>]
+
+Inventory and orders:
+  zixip products                    Lists products (SKU, name, price, stock)
+  zixip products import <file.csv> [--dry-run] [--no-images]
+  zixip products export [file.csv]
+  zixip products stock <sku> <+n|-n|=n> [--note <text>]
+  zixip orders [--status new|confirmed|paid|cancelled]
+  zixip orders confirm|paid|cancel|reopen <number>
+
+Webhooks:
+  zixip webhooks                    Lists the endpoints
+  zixip webhooks test <id>          Sends a webhook.test event
+
+Every command takes:
+  --api-key <key>    The key to use (else ZIXIP_API_KEY, else the saved one)
+  --base-url <url>   The API, e.g. http://localhost:3000/api (else ZIXIP_BASE_URL)
+  --json             Print the API's answer as JSON
+  -h, --help         This help
+  -v, --version      The version
+```
+
+- **The key:** `--api-key`, then `ZIXIP_API_KEY`, then the one `zixip login` saved in
+  `~/.config/zixip/config.json`.
+- **Exit codes:** 0 done, 1 the API or the network refused, 2 a mistake in the command. Unknown
+  flags are refused. Errors print one line (`ZIXIP_DEBUG=1` shows the stack).
+- `deploy` prints the preview link for a Free preview and the members' sign-in link for a private
+  site.
+
+## Reference
+
+All paths are under the base URL; `{org}` is resolved for you. Every route below takes a secret key on any
+plan; `leads.capture` takes a publishable key too.
+
+| Method                                                | HTTP route                                                                         | Needs                                                   |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `whoami()`                                            | `GET /key`                                                                         | API key (any plan)                                      |
+| `usage()`                                             | `GET /orgs/{org}/usage`                                                            | `link:read`                                             |
+| `leads.capture(input)`                                | `POST /capture`                                                                    | `lead:capture` (publishable)                            |
+| `leads.list({ limit })`                               | `GET /orgs/{org}/leads`                                                            | `lead:read`                                             |
+| **Contacts**                                          |                                                                                    |                                                         |
+| `contacts.list(params)`                               | `GET /orgs/{org}/contacts`                                                         | `lead:read`                                             |
+| `contacts.get(id)`                                    | `GET /orgs/{org}/contacts/{id}`                                                    | `lead:read`                                             |
+| `contacts.create(input)`                              | `POST /orgs/{org}/contacts`                                                        | `lead:write`                                            |
+| `contacts.update(id, fields)`                         | `PUT /orgs/{org}/contacts/{id}`                                                    | `lead:write`                                            |
+| `contacts.setStage(id, stage)`                        | `PUT /orgs/{org}/contacts/{id}/stage`                                              | `lead:write`                                            |
+| `contacts.delete(id)`                                 | `DELETE /orgs/{org}/contacts/{id}`                                                 | `lead:write`                                            |
+| `contacts.merge(keepId, mergeId)`                     | `POST /orgs/{org}/contacts/merge`                                                  | `lead:write`                                            |
+| `contacts.duplicates()`                               | `GET /orgs/{org}/contacts/duplicates`                                              | `lead:read`                                             |
+| `contacts.tags()`                                     | `GET /orgs/{org}/contacts/tags`                                                    | `lead:read`                                             |
+| `contacts.stages(filter)`                             | `GET /orgs/{org}/contacts/stages`                                                  | `lead:read`                                             |
+| `contacts.sources(range)`                             | `GET /orgs/{org}/contacts/sources`                                                 | `lead:read`                                             |
+| `contacts.import(csv \| input)`                       | `POST /orgs/{org}/contacts/import`                                                 | `lead:write`                                            |
+| `contacts.exportCsv(params)`                          | `GET /orgs/{org}/contacts/export.csv`                                              | `lead:export` (session)                                 |
+| `contacts.followUp(id, input)`                        | `POST /orgs/{org}/tasks`                                                           | `lead:write`                                            |
+| `contacts.notes.add(id, body)`                        | `POST /orgs/{org}/contacts/{id}/notes`                                             | `lead:write`                                            |
+| `contacts.notes.edit(id, noteId, body)`               | `PUT /orgs/{org}/contacts/{id}/notes/{noteId}`                                     | `lead:write`                                            |
+| `contacts.notes.delete(id, noteId)`                   | `DELETE /orgs/{org}/contacts/{id}/notes/{noteId}`                                  | `lead:write`                                            |
+| `contacts.activities.log(id, input)`                  | `POST /orgs/{org}/contacts/{id}/activities`                                        | `lead:write`                                            |
+| `contacts.activities.logCall/logEmail/logMeeting`     | `POST /orgs/{org}/contacts/{id}/activities`                                        | `lead:write`                                            |
+| `contacts.emails.list(id)`                            | `GET /orgs/{org}/contacts/{id}/emails`                                             | `lead:read`                                             |
+| `contacts.emails.send(id, input)` / `reply`           | `POST /orgs/{org}/contacts/{id}/emails`                                            | `lead:write`                                            |
+| `leadEmails.get()`                                    | `GET /orgs/{org}/lead-emails`                                                      | `lead:read`                                             |
+| `leadEmails.set(on)`                                  | `PUT /orgs/{org}/lead-emails`                                                      | `member:manage` (session)                               |
+| **Tasks, deals, CRM**                                 |                                                                                    |                                                         |
+| `tasks.list(params)`                                  | `GET /orgs/{org}/tasks`                                                            | `lead:read`                                             |
+| `tasks.counts(params)`                                | `GET /orgs/{org}/tasks/counts`                                                     | `lead:read`                                             |
+| `tasks.get(id)`                                       | `GET /orgs/{org}/tasks/{id}`                                                       | `lead:read`                                             |
+| `tasks.create(input)`                                 | `POST /orgs/{org}/tasks`                                                           | `lead:write`                                            |
+| `tasks.update(id, input)`                             | `PATCH /orgs/{org}/tasks/{id}`                                                     | `lead:write`                                            |
+| `tasks.complete(id, input)` / `tasks.reopen(id)`      | `POST /orgs/{org}/tasks/{id}/complete`                                             | `lead:write`                                            |
+| `tasks.delete(id)`                                    | `DELETE /orgs/{org}/tasks/{id}`                                                    | `lead:write`                                            |
+| `deals.list(params)`                                  | `GET /orgs/{org}/deals`                                                            | `lead:read`                                             |
+| `deals.pipeline(params)`                              | `GET /orgs/{org}/deals/pipeline`                                                   | `lead:read`                                             |
+| `deals.get(id)`                                       | `GET /orgs/{org}/deals/{id}`                                                       | `lead:read`                                             |
+| `deals.create(input)`                                 | `POST /orgs/{org}/deals`                                                           | `lead:write`                                            |
+| `deals.update(id, input)`                             | `PATCH /orgs/{org}/deals/{id}`                                                     | `lead:write`                                            |
+| `deals.move(id, stage)` / `win` / `lose`              | `PUT /orgs/{org}/deals/{id}/stage`                                                 | `lead:write`                                            |
+| `deals.delete(id)`                                    | `DELETE /orgs/{org}/deals/{id}`                                                    | `lead:write`                                            |
+| `crm.members()`                                       | `GET /orgs/{org}/crm/members`                                                      | `lead:read`                                             |
+| **CRM email**                                         |                                                                                    |                                                         |
+| `mail.settings()`                                     | `GET /orgs/{org}/mail`                                                             | `lead:read`                                             |
+| `mail.domains.add(domain)`                            | `POST /orgs/{org}/mail/domains`                                                    | `integration:manage`                                    |
+| `mail.domains.check(id)`                              | `POST /orgs/{org}/mail/domains/{id}/check`                                         | `integration:manage`                                    |
+| `mail.domains.remove(id)`                             | `DELETE /orgs/{org}/mail/domains/{id}`                                             | `integration:manage`                                    |
+| **Links**                                             |                                                                                    |                                                         |
+| `links.list()`                                        | `GET /orgs/{org}/links` (every page)                                               | `link:read`                                             |
+| `links.listPaged(params)`                             | `GET /orgs/{org}/links?cursor=`                                                    | `link:read`                                             |
+| `links.get(id)`                                       | `GET /orgs/{org}/links/{id}`                                                       | `link:read`                                             |
+| `links.create(input)`                                 | `POST /orgs/{org}/links`                                                           | `link:write` + `link:publish`                           |
+| `links.bulkCreate(input)`                             | `POST /orgs/{org}/links/bulk`                                                      | `link:write` + `link:publish`                           |
+| `links.update(id, input)`                             | `PATCH /orgs/{org}/links/{id}`                                                     | `link:write`                                            |
+| `links.setTarget(id, target)`                         | `PUT /orgs/{org}/links/{id}/target`                                                | `link:publish`                                          |
+| `links.setRouting(id, input)`                         | `PUT /orgs/{org}/links/{id}/routing`                                               | `link:publish`                                          |
+| `links.archive(id)` / `links.restore(id)`             | `POST /orgs/{org}/links/{id}/archive` · `/restore`                                 | `link:publish`                                          |
+| `links.enableQr(id)`                                  | `POST /orgs/{org}/links/{id}/qr`                                                   | `link:write`                                            |
+| `links.setQrDesign(id, design)`                       | `PUT /orgs/{org}/links/{id}/qr-design`                                             | `link:write`                                            |
+| `links.setFreshTap(id, on)`                           | `PUT /orgs/{org}/links/{id}/fresh-tap`                                             | `link:publish`                                          |
+| `links.stats(id, params)`                             | `GET /orgs/{org}/links/{id}/stats`                                                 | `analytics:read`                                        |
+| `links.features()`                                    | `GET /orgs/{org}/link-features`                                                    | `link:read`                                             |
+| `links.qrSvg(id, options)`                            | `GET /orgs/{org}/links/{id}`, then drawn locally                                   | `link:read`                                             |
+| `links.qrPng(id)`                                     | `GET /orgs/{org}/links/{id}`, then `GET /qr/{CODE}.png` (bytes)                    | `link:read`                                             |
+| `links.qrPngUrl(code)`                                | (local: the public `GET /qr/{CODE}.png` address, zixip.to codes with QR on)        |                                                         |
+| `links.names.add(input)`                              | `POST /orgs/{org}/names`                                                           | `link:publish`                                          |
+| `links.names.remove(entryPointId)`                    | `DELETE /orgs/{org}/names/{entryPointId}`                                          | `link:publish`                                          |
+| **Pages**                                             |                                                                                    |                                                         |
+| `pages.list()`                                        | `GET /orgs/{org}/pages`                                                            | `page:read`                                             |
+| `pages.get(id)`                                       | `GET /orgs/{org}/pages/{id}`                                                       | `page:read`                                             |
+| `pages.create(input)`                                 | `POST /orgs/{org}/pages`                                                           | `page:write`                                            |
+| `pages.update(id, input)`                             | `PUT /orgs/{org}/pages/{id}`                                                       | `page:publish`                                          |
+| `pages.editShop/editMenu/editForm(id, …)`             | `GET /orgs/{org}/pages/{id}`, then `PUT` it                                        | `page:read` + `page:publish`                            |
+| `pages.setTheme(id, change)`                          | `GET /orgs/{org}/pages/{id}`, then `PUT` it                                        | `page:read` + `page:publish`                            |
+| `pages.setStatus(id, status)` / `archive` / `restore` | `PUT /orgs/{org}/pages/{id}/status`                                                | `page:publish`                                          |
+| `pages.versions(id)`                                  | `GET /orgs/{org}/pages/{id}/versions`                                              | `page:read`                                             |
+| `pages.restoreVersion(id, versionNo)`                 | `POST /orgs/{org}/pages/{id}/versions/{versionNo}/restore`                         | `page:publish`                                          |
+| `pages.stats(id, params)`                             | `GET /orgs/{org}/pages/{id}/stats`                                                 | `analytics:read`                                        |
+| `pages.clicks(id, params)`                            | `GET /orgs/{org}/pages/{id}/clicks`                                                | `analytics:read`                                        |
+| `pages.responses.list(id)`                            | `GET /orgs/{org}/pages/{id}/responses`                                             | `lead:read`                                             |
+| `pages.responses.summary(id)`                         | `GET /orgs/{org}/pages/{id}/responses/summary`                                     | `lead:read`                                             |
+| `pages.responses.exportCsv(id)`                       | `GET /orgs/{org}/pages/{id}/responses.csv`                                         | `lead:export` (session)                                 |
+| `assets.upload(file)`                                 | `POST /orgs/{org}/assets` (raw body)                                               | `page:write`                                            |
+| **Sites**                                             |                                                                                    |                                                         |
+| `sites.list()`                                        | `GET /orgs/{org}/sites`                                                            | `page:read`                                             |
+| `sites.get(id)`                                       | `GET /orgs/{org}/sites/{id}`                                                       | `page:read`                                             |
+| `sites.create(input)`                                 | `POST /orgs/{org}/sites`                                                           | `page:publish`                                          |
+| `sites.update(id, input)`                             | `PATCH /orgs/{org}/sites/{id}`                                                     | `page:publish`                                          |
+| `sites.preview(id, { path, host })`                   | `POST /orgs/{org}/sites/{id}/preview`                                              | `page:read`                                             |
+| `sites.archive(id)` / `sites.restore(id)`             | `PUT /orgs/{org}/sites/{id}/status`                                                | `page:publish`                                          |
+| `sites.delete(id)`                                    | `DELETE /orgs/{org}/sites/{id}`                                                    | `page:publish`                                          |
+| `sites.deploy(id, files, options)`                    | `POST …/site-files/check`, `PUT …/site-files/{sha256}`, `POST …/sites/{id}/deploy` | `page:publish`                                          |
+| `sites.publish(input)`                                | `GET …/sites`, `POST …/sites` if new, then `sites.deploy`                          | `page:publish`                                          |
+| `sites.publishVersion(id, versionNo)`                 | `POST /orgs/{org}/sites/{id}/versions/{versionNo}/publish`                         | `page:publish`                                          |
+| `sites.stats(id, { days })`                           | `GET /orgs/{org}/sites/{id}/stats`                                                 | `analytics:read`                                        |
+| `sites.missingFiles(hashes)`                          | `POST /orgs/{org}/site-files/check`                                                | `page:read`                                             |
+| `sites.uploadFile(file, siteId)`                      | `PUT /orgs/{org}/site-files/{sha256}` (raw body)                                   | `page:publish`                                          |
+| `deployDir(zixip, dir, options)` (`@zixip/sdk/node`)  | `sites.publish` with a folder's files                                              | `page:publish`                                          |
+| `Zixip.forSite()` / `Zixip.siteMeta()`                | (local: the page's meta tags)                                                      | a hosted site's page                                    |
+| `qrSvg(data, options)` (`@zixip/sdk/qr`)              | (local, no request)                                                                |                                                         |
+| **Inventory and sales**                               |                                                                                    |                                                         |
+| `products.list(params)`                               | `GET /orgs/{org}/products`                                                         | `page:read`                                             |
+| `products.get(id)`                                    | `GET /orgs/{org}/products/{id}`                                                    | `page:read`                                             |
+| `products.create(input)` / `update(id, input)`        | `POST /orgs/{org}/products`, `PATCH /orgs/{org}/products/{id}`                     | `page:publish`                                          |
+| `products.delete(id)`                                 | `DELETE /orgs/{org}/products/{id}`                                                 | `page:publish`                                          |
+| `products.stock.add(id, delta)` / `stock.set(id, n)`  | `POST /orgs/{org}/products/{id}/stock`                                             | `page:publish`                                          |
+| `products.import(rows)` / `importCsv(text)`           | `POST /orgs/{org}/products/import`                                                 | `page:publish`                                          |
+| `products.exportCsv()`                                | `GET /orgs/{org}/products/export.csv`                                              | `page:read`                                             |
+| `products.createLabel(id)`                            | `POST /orgs/{org}/products/{id}/label`                                             | `page:publish`, `link:write`                            |
+| `orders.list(params)` / `get(id)` / `summary(params)` | `GET /orgs/{org}/orders` · `/{id}` · `/summary`                                    | `lead:read`                                             |
+| `orders.setStatus(id, status)`                        | `POST /orgs/{org}/orders/{id}/status`                                              | `lead:write`                                            |
+| **Your data out**                                     |                                                                                    |                                                         |
+| `exports.create()`                                    | `POST /orgs/{org}/exports`                                                         | `lead:read`, `link:read`, `page:read`, `analytics:read` |
+| `exports.list()` / `get(id)`                          | `GET /orgs/{org}/exports`, `GET …/{id}`                                            | `lead:read`                                             |
+| `exports.download(id)`                                | `GET /orgs/{org}/exports/{id}/download`                                            | `lead:read`                                             |
+| `deals.exportCsv()` / `tasks.exportCsv()`             | `GET /orgs/{org}/deals/export.csv`, `GET /orgs/{org}/tasks/export.csv`             | `lead:read`                                             |
+| `orders.exportCsv()`                                  | `GET /orgs/{org}/orders/export.csv`                                                | `lead:read`                                             |
+| `pages.export(id)`                                    | `GET /orgs/{org}/pages/{id}/export.json`                                           | `page:read`                                             |
+| **Analytics**                                         |                                                                                    |                                                         |
+| `analytics.scans(params)`                             | `GET /orgs/{org}/stats`                                                            | `analytics:read`                                        |
+| `analytics.breakdown(params)`                         | `GET /orgs/{org}/stats/breakdown`                                                  | `analytics:read`                                        |
+| `analytics.events(params)`                            | `GET /orgs/{org}/stats/events`                                                     | `analytics:read`                                        |
+| `analytics.exports.list({ from, to })`                | `GET /orgs/{org}/stats/exports`                                                    | `analytics:read`                                        |
+| `analytics.exports.download(day)`                     | `GET /orgs/{org}/stats/exports/{day}`                                              | `analytics:read`                                        |
+| **Domains**                                           |                                                                                    |                                                         |
+| `domains.list()`                                      | `GET /orgs/{org}/domains`                                                          | `link:read`                                             |
+| `domains.add(hostname)`                               | `POST /orgs/{org}/domains`                                                         | `integration:manage`                                    |
+| `domains.verify(id)`                                  | `POST /orgs/{org}/domains/{id}/verify`                                             | `integration:manage`                                    |
+| `domains.setRoot(id, rootUrl)`                        | `PUT /orgs/{org}/domains/{id}/root`                                                | `integration:manage`                                    |
+| `domains.setUse(id, { use, pageId?, siteId? })`       | `PUT /orgs/{org}/domains/{id}/use`                                                 | `integration:manage`                                    |
+| `domains.remove(id)`                                  | `DELETE /orgs/{org}/domains/{id}`                                                  | `integration:manage`                                    |
+| **Webhooks**                                          |                                                                                    |                                                         |
+| `webhooks.list()`                                     | `GET /orgs/{org}/webhooks`                                                         | `integration:manage`                                    |
+| `webhooks.create(input)`                              | `POST /orgs/{org}/webhooks`                                                        | `integration:manage`                                    |
+| `webhooks.update(id, input)`                          | `PUT /orgs/{org}/webhooks/{id}`                                                    | `integration:manage`                                    |
+| `webhooks.delete(id)`                                 | `DELETE /orgs/{org}/webhooks/{id}`                                                 | `integration:manage`                                    |
+| `webhooks.test(id)`                                   | `POST /orgs/{org}/webhooks/{id}/test`                                              | `integration:manage`                                    |
+| `webhooks.deliveries.list(id)`                        | `GET /orgs/{org}/webhooks/{id}/deliveries`                                         | `integration:manage`                                    |
+| `webhooks.deliveries.retry(id, deliveryId)`           | `POST /orgs/{org}/webhooks/{id}/deliveries/{deliveryId}/retry`                     | `integration:manage`                                    |
+| `verifyWebhook(options)`                              | (local, no request)                                                                |                                                         |
+
+Names: `links.names.add({ linkId, domainId, name: 'company' })` adds `apply.to/company` (with the
+`apply.to` domain's id from `domains.list()`); names are never reused after removal.
+
+Response envelopes: when a response wraps one object (`{ contact }`, `{ task }`), the method
+returns the object itself; when it carries extra fields (plan limits, `canWrite`, `total`), the
+method returns the whole response (lists: as a `Page`).
+
+## Adding a resource (contributors)
+
+1. Write `src/resources/<name>.ts`: a class extending `APIResource`, using `this.send(...)`,
+   `this.getJson(...)` and `this.paginate(...)`; paths are relative to `/orgs/{org}` and built with
+   the `path` tag so ids are encoded.
+2. Register it in `src/client.ts` (a `readonly` field plus `new X(core)` in the constructor).
+3. Export it from `src/api.ts`, add tests with a mock `fetch`, and a row to the table above.
+
+## Adding a browser module (contributors)
+
+1. Write `src/browser/modules/<name>.ts`, exporting the plain functions pages call.
+2. List it in `BROWSER_MODULES` in `src/browser/registry.ts`: `preload` (the selector that means a
+   page uses it), `calls` (async functions `window.Zixip` gets), `sync` (functions that work once
+   it's loaded) and, for modules that set themselves up from HTML, `auto`.
+3. `bun run browser-script` regenerates `browser-script.gen.ts`; the size test keeps the core and
+   each module in budget. Add a row to the [Browser modules](#browser-modules) table.
+
+`bun run typecheck && bun test && bun run build`.
+
+## Internal (signed-in Zixip app only)
+
+These exist for Zixip's own app, with a signed-in session (`credentials: 'include'` + `orgId`), and
+aren't part of the public API: `apiKeys` (`apikey:manage`), `billing` (`get` needs
+`billing:read`, `checkout`/`portal`/`setAddOn(addOn, units)` `billing:manage`; owners only,
+never a key; `get()` lists every add-on, the ones on sale and the units held), team management
+(`team.invites`, `team.members`, `team.inviteLink`, `team.leave`, `member:manage`; `team.get()`
+also answers a key with `link:read`), `transfers`, `claims`, `inventory` (partner tag
+inventory) and `push` (the person's push notifications: `push.get()`, `subscribe(sub.toJSON())`,
+`unsubscribe(endpoint)`, `removeDevice(id)`, `setMuted(kinds)`, `test()`; per person and device,
+never a key). The `brand` option and `ut_live_…` keys are for a partner deployment.

@@ -1,0 +1,111 @@
+{
+  "name": "@zixip/sdk",
+  "version": "0.1.0",
+  "description": "Official TypeScript SDK and CLI for Zixip: deploy websites with forms, analytics and QR codes built in, and use the links, pages, CRM and webhooks APIs. Runs in Node 20+, Bun, Deno, Cloudflare Workers and browsers.",
+  "keywords": [
+    "ai-agents",
+    "api",
+    "crm",
+    "deploy",
+    "hosting",
+    "link-in-bio",
+    "mcp",
+    "qr",
+    "sdk",
+    "static-site",
+    "zixip"
+  ],
+  "homepage": "https://zixip.com",
+  "bugs": {
+    "url": "https://github.com/zixip/sdk/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zixip/sdk.git"
+  },
+  "bin": {
+    "zixip": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "llms.txt"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./webhooks": {
+      "types": "./dist/webhooks-verify.d.ts",
+      "import": "./dist/webhooks-verify.js",
+      "default": "./dist/webhooks-verify.js"
+    },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "import": "./dist/errors.js",
+      "default": "./dist/errors.js"
+    },
+    "./forms": {
+      "types": "./dist/forms.d.ts",
+      "import": "./dist/forms.js",
+      "default": "./dist/forms.js"
+    },
+    "./booking": {
+      "types": "./dist/booking.d.ts",
+      "import": "./dist/booking.js",
+      "default": "./dist/booking.js"
+    },
+    "./cart": {
+      "types": "./dist/cart.d.ts",
+      "import": "./dist/cart.js",
+      "default": "./dist/cart.js"
+    },
+    "./site": {
+      "types": "./dist/site-products.d.ts",
+      "import": "./dist/site-products.js",
+      "default": "./dist/site-products.js"
+    },
+    "./qr": {
+      "types": "./dist/qr.d.ts",
+      "import": "./dist/qr.js",
+      "default": "./dist/qr.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js",
+      "default": "./dist/node.js"
+    },
+    "./package.json": "./package.json",
+    "./llms.txt": "./llms.txt"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli.js",
+    "prepare": "tsc -p tsconfig.build.json && chmod +x dist/cli.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "uqr": "0.1.3"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
