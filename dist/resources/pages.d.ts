@@ -1,0 +1,378 @@
+/**
+ * Pages on the content domain: link-in-bio profiles, menus and forms. Each save publishes a new
+ * version (history is append-only). Reading needs `page:read`; creating `page:write`; publishing
+ * `page:publish` (write keys have both). Form responses need `lead:read`; their CSV `lead:export`.
+ */
+import { type RequestOptions } from '../http.ts';
+import type { Page, PagePromise } from '../pagination.ts';
+import { APIResource } from '../resource.ts';
+import type { FormBlockProps, IsoDateTime, MenuBlockProps, PageAsset, PageDoc, PageIcon, PageKind, PageLocale, PageTheme, ShopBlockProps } from '../types.ts';
+import type { AnalyticsLevel } from './analytics.ts';
+export interface PageSummary {
+    id: string;
+    slug: string;
+    kind: PageKind;
+    title: string;
+    locale: PageLocale;
+    status: 'active' | 'archived';
+    /**
+     * The page's own address on the content domain (zixip.app). Give people `share[0]` instead:
+     * a short address that opens the page.
+     */
+    url: string;
+    /**
+     * The short addresses that open the page, best first: a `zixip.to` link pointing at it and any
+     * names on the workspace's domains. What to print, share or put in a QR code.
+     */
+    share: string[];
+    versionNo: number | null;
+    /** A destination on the live version was found dangerous. */
+    blocked: boolean;
+    /** Held until staff review it. */
+    held: boolean;
+    updatedAt: IsoDateTime;
+    /** Form answers kept from this page. */
+    responses: number;
+    lastResponseAt: IsoDateTime | null;
+}
+export interface PageDetail extends PageSummary {
+    doc: PageDoc;
+    /** The document's assets, keyed by asset id. */
+    assets: Record<string, PageAsset>;
+}
+export interface PageList {
+    pages: PageSummary[];
+    /** The plan's page limit. */
+    max: number;
+    /** Forms and contact exchange collect (the plan includes contacts). */
+    forms: boolean;
+    /** Zixip branding on the workspace's pages. */
+    branding: 'full' | 'badge' | 'none';
+    /** `https://{content domain}`. */
+    contentOrigin: string;
+}
+export interface PageCreateInput {
+    /** Up to 80 characters. */
+    title: string;
+    /** Default `profile`. */
+    kind?: PageKind;
+    /** The address; defaults to the handle (`{handle}-menu`, `{handle}-form` for those kinds). */
+    slug?: string;
+    locale: PageLocale;
+    /** The first version's document; the kind's starter when omitted. */
+    doc?: PageDoc;
+    /**
+     * Default `true`: live at once. `false` creates it unpublished (visitors see "not available")
+     * until the first `publish`; it then starts from the kind's starter, so leave `doc` out.
+     */
+    publish?: boolean;
+}
+export interface PageCreated {
+    id: string;
+    slug: string;
+    kind: PageKind;
+    title: string;
+    /** null while unpublished (`publish: false`). */
+    versionNo: number | null;
+    url: string;
+}
+export interface PagePublishInput {
+    title: string;
+    /** The language of the page's own labels. */
+    locale?: PageLocale;
+    doc: PageDoc;
+    /**
+     * The live `versionNo` your change was made on (`pages.get`; null for a page never published).
+     * Given, the publish fails with a `ConflictError` (`details.reason: 'version_conflict'`,
+     * `details.currentVersion`) when someone published or restored another version since, instead
+     * of replacing their work. Left out, the publish replaces whatever is live.
+     */
+    baseVersion?: number | null;
+}
+export interface PageVersion {
+    versionNo: number;
+    createdAt: IsoDateTime;
+    /** Who published it; null for system actors and keys. */
+    by: string | null;
+    blocks: number;
+    current: boolean;
+}
+export type ViewSource = 'direct' | 'instagram' | 'tiktok' | 'facebook' | 'whatsapp' | 'x' | 'youtube' | 'linkedin' | 'search' | 'other';
+export interface PageStats {
+    level: AnalyticsLevel;
+    timezone: string;
+    retentionDays: number;
+    /** Human views, all time. */
+    total: number;
+    series: {
+        from: string;
+        to: string;
+        days: {
+            day: string;
+            views: number;
+            visitors: number;
+        }[];
+    } | null;
+    sources: {
+        source: ViewSource;
+        views: number;
+    }[] | null;
+}
+export interface PageClickStats {
+    level: AnalyticsLevel;
+    timezone: string;
+    retentionDays: number;
+    from: string | null;
+    to: string | null;
+    views: number;
+    clicks: number;
+    ctr: number | null;
+    /** Most clicked first. */
+    items: {
+        blockId: string;
+        /** A link id, `#{position}`, `web`, or '' for a block with one link. */
+        item: string;
+        label: string;
+        clicks: number;
+        ctr: number | null;
+    }[];
+}
+export interface FormResponse {
+    id: string;
+    createdAt: IsoDateTime;
+    contactId: string | null;
+    /** By field id; a multiple choice's picks joined. */
+    answers: Record<string, string>;
+    /** Hidden fields by name (`utm_source`...). */
+    hidden: Record<string, string>;
+    /**
+     * Files and signatures sent with it (file and signature questions). Open one with
+     * `zixip.formFiles.link(id)`: links last minutes, never public.
+     */
+    files: FormResponseFile[];
+}
+/** A file or signature sent with a form answer (ADR-0023). */
+export interface FormResponseFile {
+    id: string;
+    kind: 'file' | 'signature';
+    /** The question's field id. */
+    field: string;
+    name: string;
+    contentType: string;
+    /** Bytes. */
+    size: number;
+    /** `pdf_script`: the PDF has scripts; open it with care. */
+    flags: string[];
+    /** Signatures: how, by whom, when, from where (a keyed hash) and the text agreed to. */
+    signature: SignatureEvidence | null;
+}
+export interface SignatureEvidence {
+    method: 'drawn' | 'typed';
+    /** The typed name; '' when only drawn. */
+    name: string;
+    signedAt: IsoDateTime;
+    /** Keyed hash of the IP it was signed from; '' when unknown. */
+    ipHash: string;
+    /** The form's words the person agreed to by signing, and their SHA-256 (hex). */
+    agreement: string;
+    agreementSha256: string;
+}
+export interface FormResponsePage extends Page<FormResponse> {
+    total: number;
+}
+export type FormFieldKind = 'name' | 'email' | 'phone' | 'text' | 'longtext' | 'choice' | 'date' | 'number' | 'url' | 'checkbox' | 'rating' | 'file' | 'signature';
+export interface FormResponsesSummary {
+    total: number;
+    /** Responses in the last 7 days. */
+    last7: number;
+    views: number | null;
+    /** `total / views`, at most 1. */
+    completion: number | null;
+    fields: {
+        id: string;
+        label: string;
+        kind: FormFieldKind;
+        answered: number;
+        options?: {
+            value: string;
+            count: number;
+        }[];
+        average?: number | null;
+        min?: number | null;
+        max?: number | null;
+        latest?: string[];
+        other?: string[];
+    }[];
+}
+/** `zixip.pages.responses`: answers to a form page. */
+export declare class PageResponses extends APIResource {
+    /**
+     * A form page's responses, newest first, 50 per page.
+     * @example for await (const r of zixip.pages.responses.list(pageId)) console.log(r.answers);
+     */
+    list(pageId: string, params?: {
+        cursor?: string;
+    }, options?: RequestOptions): PagePromise<FormResponse, FormResponsePage>;
+    /** KPIs and one summary per question of the published form. */
+    summary(pageId: string, options?: RequestOptions): Promise<FormResponsesSummary>;
+    /** Every response as CSV text. Needs `lead:export` (a signed-in owner or admin). */
+    exportCsv(pageId: string, options?: RequestOptions): Promise<string>;
+}
+/** `zixip.pages`. */
+/** Which block an edit targets: the page's only one of that type, or `blockId` when it has more. */
+export interface BlockEditOptions extends RequestOptions {
+    blockId?: string;
+}
+/** What a block edit or theme change published. */
+export interface PageEdited {
+    id: string;
+    versionNo: number;
+    /** The edited (or added) block. */
+    blockId?: string;
+}
+/** A theme change: only the fields given change; `icon: 'default'` puts Zixip's favicon back. */
+export type PageThemeChange = Partial<Omit<PageTheme, 'icon'>> & {
+    icon?: PageIcon | 'default';
+};
+type FormField = FormBlockProps['fields'][number];
+type MenuSection = MenuBlockProps['sections'][number];
+type MenuItem = MenuSection['items'][number];
+type Loose<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
+/** `editForm`'s input: questions may leave out `required` (false) and `options` ([]). */
+export type FormEdit = Partial<Omit<FormBlockProps, 'fields'>> & {
+    fields?: Loose<FormField, 'required' | 'options'>[];
+};
+/** `editMenu`'s input: items may leave out `price` and `note` (''), sections `name`. */
+export type MenuEdit = Partial<Omit<MenuBlockProps, 'sections'>> & {
+    sections?: (Loose<Omit<MenuSection, 'items'>, 'name'> & {
+        items: Loose<MenuItem, 'price' | 'note'>[];
+    })[];
+};
+/** `editShop`'s input: the shop's settings (its products come from Inventory). */
+export type ShopEdit = Partial<Omit<ShopBlockProps, 'items'>>;
+export declare class Pages extends APIResource {
+    #private;
+    readonly responses: PageResponses;
+    /**
+     * The workspace's pages, with the plan's page limit and branding.
+     * @example const { pages } = await zixip.pages.list();
+     */
+    list(options?: RequestOptions): Promise<PageList>;
+    /** One page with its current document and assets. */
+    /**
+     * A page's content to keep: its summary, document (blocks, theme) and uploads' addresses.
+     * @example await Bun.write('page.json', JSON.stringify(await zixip.pages.export(id)));
+     */
+    export(pageId: string, options?: RequestOptions): Promise<{
+        exportedAt: IsoDateTime;
+        page: PageDetail;
+    }>;
+    get(pageId: string, options?: RequestOptions): Promise<PageDetail>;
+    /**
+     * Creates a page. Safe to retry: an idempotency key is generated when you don't pass one.
+     * @example const page = await zixip.pages.create({ title: 'Café Luna', locale: 'es' });
+     */
+    create(input: PageCreateInput, options?: RequestOptions): Promise<PageCreated>;
+    /**
+     * Publishes a new version of the page (title, labels' language and document). Live within
+     * about a minute. Pass `baseVersion` so a teammate's publish in between isn't overwritten.
+     * @example
+     * const page = await zixip.pages.get(pageId);
+     * await zixip.pages.update(pageId, {
+     *   title: page.title,
+     *   doc: { ...page.doc, theme: { preset: 'night' } },
+     *   baseVersion: page.versionNo,
+     * });
+     */
+    update(pageId: string, input: PagePublishInput, options?: RequestOptions): Promise<{
+        id: string;
+        versionNo: number;
+    }>;
+    /**
+     * Adds or changes the page's shop: Inventory as a small online shop. Visitors pick quantities
+     * and "Order" records the order and sends it to `checkout` (WhatsApp, a text message, your own
+     * payment page or email). Settings left out keep their value; a new shop starts with
+     * `source: 'all'` and `contact: 'optional'`, and goes at the end of the page. Prices, pictures
+     * and sold-out stay live from Inventory; Zixip never takes the payment.
+     * @example
+     * await zixip.pages.editShop(pageId, { checkout: { via: 'whatsapp', whatsapp: '+573001234567' } });
+     */
+    editShop(pageId: string, shop: ShopEdit, options?: BlockEditOptions): Promise<PageEdited>;
+    /**
+     * Sets a menu's sections and items (send all of `sections`); the title and other settings left
+     * out stay. On a page without a menu, one is added at the end.
+     * @example
+     * await zixip.pages.editMenu(pageId, {
+     *   sections: [{ name: 'Coffee', items: [{ name: 'Latte', price: '$4.50' }] }],
+     * });
+     */
+    editMenu(pageId: string, menu: MenuEdit, options?: BlockEditOptions): Promise<PageEdited>;
+    /**
+     * Sets a form's questions (send all of `fields`; keep each question's `id` when rewording it so
+     * earlier answers stay matched) and texts. On a page without a form, one is added at the end.
+     * @example
+     * await zixip.pages.editForm(pageId, {
+     *   fields: [{ id: 'name', kind: 'name', label: 'Your name', required: true }],
+     * });
+     */
+    editForm(pageId: string, form: FormEdit, options?: BlockEditOptions): Promise<PageEdited>;
+    /**
+     * Changes how the page looks: palette, buttons, font, header layout and favicon. Only the fields
+     * given change.
+     * @example await zixip.pages.setTheme(pageId, { preset: 'night', icon: { type: 'emoji', emoji: '☕' } });
+     */
+    setTheme(pageId: string, change: PageThemeChange, options?: RequestOptions): Promise<PageEdited>;
+    /** Takes a page offline (`archived`) or brings it back (`active`). */
+    setStatus(pageId: string, status: 'archived' | 'active', options?: RequestOptions): Promise<{
+        id: string;
+        status: 'archived' | 'active';
+    }>;
+    /** Takes a page offline (same as `setStatus(pageId, 'archived')`). */
+    archive(pageId: string, options?: RequestOptions): Promise<{
+        id: string;
+        status: 'archived' | 'active';
+    }>;
+    /** Brings an archived page back (same as `setStatus(pageId, 'active')`). */
+    restore(pageId: string, options?: RequestOptions): Promise<{
+        id: string;
+        status: 'archived' | 'active';
+    }>;
+    /** The page's last 50 versions, newest first. */
+    versions(pageId: string, options?: RequestOptions): Promise<PageVersion[]>;
+    /** Publishes an earlier version again, as a new version. */
+    restoreVersion(pageId: string, versionNo: number, options?: RequestOptions): Promise<{
+        id: string;
+        versionNo: number;
+    }>;
+    /** Human views of the page over the last `days` (default 30). Needs `analytics:read`. */
+    stats(pageId: string, params?: {
+        days?: number;
+    }, options?: RequestOptions): Promise<PageStats>;
+    /** Clicks per link, button and card of the page, with CTR. Needs `analytics:read`. */
+    clicks(pageId: string, params?: {
+        days?: number;
+    }, options?: RequestOptions): Promise<PageClickStats>;
+    /**
+     * Google reviews blocks: how many places the plan covers (`max`) and the pages show (`used`),
+     * and whether `searchPlaces` is switched on (`available`).
+     */
+    reviewPlaces(options?: RequestOptions): Promise<ReviewPlaces>;
+    /**
+     * Place ids on Google matching a business's name and city, best first (for a `reviews` block's
+     * `placeId`). Ids only: check one with `https://www.google.com/maps/search/?api=1&query={name}&query_place_id={id}`.
+     */
+    searchPlaces(query: string, lang?: 'en' | 'es', options?: RequestOptions): Promise<{
+        places: {
+            id: string;
+        }[];
+    }>;
+}
+export interface ReviewPlaces {
+    /** Place search is switched on for this server. */
+    available: boolean;
+    max: number;
+    used: number;
+    /** The place ids live pages show, within the plan. */
+    places: string[];
+}
+export {};
