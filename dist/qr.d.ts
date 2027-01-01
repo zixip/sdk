@@ -1,3 +1,14 @@
+/** Shared by the dashboard, link downloads and API. Square position markers stay distinct
+ * beside text and graphics. Rounded modules join their neighbours at every scale. */
+export declare const DEFAULT_LINK_QR: {
+    readonly v: 1;
+    readonly fg: '#000000';
+    readonly bg: '#FFFFFF';
+    readonly modules: 'rounded';
+    readonly finders: 'square';
+    readonly logo: null;
+    readonly frame: null;
+};
 export type QrModuleStyle = 'square' | 'rounded' | 'dots';
 export type QrFinderStyle = 'square' | 'rounded' | 'circle';
 /** Error correction: L 7%, M 15%, Q 25%, H 30% of the code can be damaged and still scan. */

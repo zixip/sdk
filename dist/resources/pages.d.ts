@@ -34,6 +34,8 @@ export interface PageSummary {
     /** Form answers kept from this page. */
     responses: number;
     lastResponseAt: IsoDateTime | null;
+    /** On listed form pages, the published settings that determine whether answers are accepted. */
+    form?: Pick<FormBlockProps, 'open' | 'closesAt' | 'limit'>;
 }
 export interface PageDetail extends PageSummary {
     doc: PageDoc;
@@ -75,6 +77,8 @@ export interface PageCreated {
     /** null while unpublished (`publish: false`). */
     versionNo: number | null;
     url: string;
+    /** The document's booking block opened bookings (see `PagePublished`). */
+    bookings?: 'started';
 }
 export interface PagePublishInput {
     title: string;
@@ -89,6 +93,19 @@ export interface PagePublishInput {
      */
     baseVersion?: number | null;
 }
+/** What a publish or a restore answers. */
+export interface PagePublished {
+    id: string;
+    versionNo: number;
+    /**
+     * Only for a page with a booking block. `started`: the workspace had no booking services, so
+     * this publish added a first one (30 minutes, in the page's hours, each booking waiting for the
+     * team to confirm it). `closed`: the block was already live with nothing to book, and still is.
+     * A block that would newly go live with nothing to book is refused (`invalid_input`,
+     * `details.reason: 'nothing_to_book'`).
+     */
+    bookings?: 'started' | 'closed';
+}
 export interface PageVersion {
     versionNo: number;
     createdAt: IsoDateTime;
@@ -97,7 +114,11 @@ export interface PageVersion {
     blocks: number;
     current: boolean;
 }
-export type ViewSource = 'direct' | 'instagram' | 'tiktok' | 'facebook' | 'whatsapp' | 'x' | 'youtube' | 'linkedin' | 'search' | 'other';
+/**
+ * Where visitors came from. `qr`, `nfc`, `link`: through the workspace's own QR codes, NFC tags or
+ * short links. `direct`: no referrer (a typed address, a bookmark, a QR code made elsewhere).
+ */
+export type ViewSource = 'qr' | 'nfc' | 'link' | 'direct' | 'instagram' | 'tiktok' | 'facebook' | 'whatsapp' | 'x' | 'youtube' | 'linkedin' | 'search' | 'other';
 export interface PageStats {
     level: AnalyticsLevel;
     timezone: string;
@@ -230,8 +251,26 @@ export interface PageEdited {
     /** The edited (or added) block. */
     blockId?: string;
 }
-/** A theme change: only the fields given change; `icon: 'default'` puts Zixip's favicon back. */
-export type PageThemeChange = Partial<Omit<PageTheme, 'icon'>> & {
+/**
+ * A theme change: only the fields given change. `brand` is the business's color (`#E8590C`) on
+ * buttons and accents, their text black or white by contrast; `'default'` goes back to the
+ * palette's. `icon: 'default'` puts Zixip's favicon back.
+ */
+type Clearable = 'icon' | 'brand' | 'buttonColor' | 'background' | 'headingFont' | 'bodyFont' | 'header' | 'coverArt';
+/**
+ * `setTheme`'s input: only the fields given change, and `'default'` takes a setting away (the
+ * palette's colors and background, headings in the body font, the body in `font` or DM Sans, theme artwork and layout).
+ */
+export type PageThemeChange = Partial<Omit<PageTheme, Clearable>> & {
+    /** `#RRGGBB`, or `'default'`. */
+    brand?: string;
+    /** The link buttons' own `#RRGGBB` when they differ from `brand`, or `'default'`. */
+    buttonColor?: string;
+    background?: NonNullable<PageTheme['background']> | 'default';
+    headingFont?: NonNullable<PageTheme['headingFont']> | 'default';
+    bodyFont?: NonNullable<PageTheme['bodyFont']> | 'default';
+    header?: NonNullable<PageTheme['header']> | 'default';
+    coverArt?: NonNullable<PageTheme['coverArt']> | 'default';
     icon?: PageIcon | 'default';
 };
 type FormField = FormBlockProps['fields'][number];
@@ -284,10 +323,7 @@ export declare class Pages extends APIResource {
      *   baseVersion: page.versionNo,
      * });
      */
-    update(pageId: string, input: PagePublishInput, options?: RequestOptions): Promise<{
-        id: string;
-        versionNo: number;
-    }>;
+    update(pageId: string, input: PagePublishInput, options?: RequestOptions): Promise<PagePublished>;
     /**
      * Adds or changes the page's shop: Inventory as a small online shop. Visitors pick quantities
      * and "Order" records the order and sends it to `checkout` (WhatsApp, a text message, your own
@@ -317,9 +353,9 @@ export declare class Pages extends APIResource {
      */
     editForm(pageId: string, form: FormEdit, options?: BlockEditOptions): Promise<PageEdited>;
     /**
-     * Changes how the page looks: palette, buttons, font, header layout and favicon. Only the fields
-     * given change.
-     * @example await zixip.pages.setTheme(pageId, { preset: 'night', icon: { type: 'emoji', emoji: '☕' } });
+     * Changes how the page looks: palette, brand color, buttons, font, header layout and favicon.
+     * Only the fields given change.
+     * @example await zixip.pages.setTheme(pageId, { preset: 'paper', brand: '#E8590C', icon: { type: 'emoji', emoji: '☕' } });
      */
     setTheme(pageId: string, change: PageThemeChange, options?: RequestOptions): Promise<PageEdited>;
     /** Takes a page offline (`archived`) or brings it back (`active`). */
@@ -340,10 +376,7 @@ export declare class Pages extends APIResource {
     /** The page's last 50 versions, newest first. */
     versions(pageId: string, options?: RequestOptions): Promise<PageVersion[]>;
     /** Publishes an earlier version again, as a new version. */
-    restoreVersion(pageId: string, versionNo: number, options?: RequestOptions): Promise<{
-        id: string;
-        versionNo: number;
-    }>;
+    restoreVersion(pageId: string, versionNo: number, options?: RequestOptions): Promise<PagePublished>;
     /** Human views of the page over the last `days` (default 30). Needs `analytics:read`. */
     stats(pageId: string, params?: {
         days?: number;

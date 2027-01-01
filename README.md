@@ -9,7 +9,7 @@ deals, links, QR codes, pages, Inventory, orders, analytics and webhooks.
 - Keeps one Inventory of products, prices and stock that menus, shops and sites read live.
 - Works on any website: a publishable key and `Zixip.attachForms()` turn any HTML form into a
   lead source for the CRM, with no backend.
-- A small browser script (`window.Zixip`, about 1.9 KB gzipped) that loads each feature only when
+- A small browser script (`window.Zixip`, about 2.4 KB gzipped) that loads each feature only when
   a page uses it.
 - One small dependency (`uqr`, the QR encoder). Otherwise only standard web APIs (`fetch`, `URL`,
   `AbortController`, WebCrypto).
@@ -33,31 +33,38 @@ workspace.
 
 ## Install
 
-`@zixip/sdk` 0.1.0 isn't on npm yet; install it from GitHub ([zixip/sdk](https://github.com/zixip/sdk)):
+Install `@zixip/sdk` 0.2.0 from [GitHub](https://github.com/zixip/sdk) with Node 20 or later.
 
 ```sh
-npm install github:zixip/sdk      # the SDK, in a project
+npm install https://github.com/zixip/sdk/tarball/main     # SDK for a project
 npm install -g https://github.com/zixip/sdk/tarball/main   # the zixip CLI, on your computer
+zixip --version
 ```
 
-- **In a page:** load the browser script. A site hosted by Zixip serves it at `/_zixip/sdk.js`;
-  any other website loads `https://app.zixip.com/api/sdk.js`.
+- **In a page:** load the browser script. A site hosted by Zixip serves it at `/_zixip/sdk/core.js`;
+  any other website loads `https://app.zixip.com/api/sdk/core.js`.
 - **Server code:** import `@zixip/sdk` once installed, or call the REST API directly
   (`https://app.zixip.com/api`, with `Authorization: Bearer <key>`).
 
 Once it's on npm, `npm install @zixip/sdk` (or bun add / pnpm add / yarn add) works the same.
 
-### Entries (after publish)
+### Package entry points
 
-| Import                | What it has                                                                        |
-| --------------------- | ---------------------------------------------------------------------------------- |
-| `@zixip/sdk`          | The client (`Zixip`), every resource and type, errors, `verifyWebhook`, `qrSvg`    |
-| `@zixip/sdk/webhooks` | `verifyWebhook`, its error and the event types; pulls in nothing else              |
-| `@zixip/sdk/errors`   | The error classes                                                                  |
-| `@zixip/sdk/forms`    | `attachForms`, `attachForm`, `readForm`                                            |
-| `@zixip/sdk/site`     | A hosted site's live Inventory: `siteProducts`, `attachProducts`, `fillProduct`    |
-| `@zixip/sdk/qr`       | `qrSvg`                                                                            |
-| `@zixip/sdk/node`     | `deployDir`, `findSiteDir`, `readSiteDir`, `inspectSiteFiles` (Node, Bun and Deno) |
+| Import                  | What it has                                                                        |
+| ----------------------- | ---------------------------------------------------------------------------------- |
+| `@zixip/sdk`            | The client (`Zixip`), every resource and type, errors, `verifyWebhook`, `qrSvg`    |
+| `@zixip/sdk/webhooks`   | `verifyWebhook`, its error and the event types; pulls in nothing else              |
+| `@zixip/sdk/errors`     | The error classes                                                                  |
+| `@zixip/sdk/forms`      | `attachForms`, `attachForm`, `readForm`                                            |
+| `@zixip/sdk/booking`    | The appointment picker and booking form                                            |
+| `@zixip/sdk/cart`       | The cart and checkout helpers                                                      |
+| `@zixip/sdk/data`       | `attachData` and `fillRecord` for private tools                                    |
+| `@zixip/sdk/site`       | A hosted site's live Inventory: `siteProducts`, `attachProducts`, `fillProduct`    |
+| `@zixip/sdk/starters`   | `siteStarter` generates a contact site or a private team tool offline              |
+| `@zixip/sdk/member`     | `forMemberSite` for typed private tools with member sign-in                        |
+| `@zixip/sdk/site-files` | `prepare` validates files, `publishPrepared` uploads changed files                 |
+| `@zixip/sdk/qr`         | `qrSvg`                                                                            |
+| `@zixip/sdk/node`       | `deployDir`, `findSiteDir`, `readSiteDir`, `inspectSiteFiles` (Node, Bun and Deno) |
 
 ## Quick start (Node, Bun, Deno, Workers)
 
@@ -110,7 +117,7 @@ page, plan usage and a webhook receiver.
 
 Every method takes per-call options as its last argument:
 `{ signal, idempotencyKey, timeoutMs, maxRetries, headers }`. Outside browsers every request
-carries `x-zixip-sdk: js/0.1.0`.
+carries `x-zixip-sdk: js/0.2.0`.
 
 ```ts
 const { key, org } = await zixip.whoami(); // key.access: 'read' | 'write', key.permissions, org.handle
@@ -124,13 +131,121 @@ quotas add `resets_on`), `near_limit` (80% or more), `over_limit`, `upgrade` (th
 what it adds), `upgrade_url` (checkout for that plan), `add_ons` (each with `buy_url`) and `manage_plan_url`. Billing details in `plan` are shown only to
 whoever can see the Plan tab (for a key, the person who made it).
 
-## Hosted sites: a website live in one call
+## Hosted sites and team tools
+
+Choose **Sites → New site → Use starter** for a contact website. Turn on **Private** when
+creating a team tool. Review the starter and its permissions before choosing **Publish version**.
+Zixip hosts the files, signs team members in and stores records in the workspace. Update the
+inventory, bookings or contacts in the dashboard and the next live query gets the new data.
+Publish another version only to change the files or declared permissions. Custom servers and
+webhook receivers still need their own runtime.
+
+### Customer accounts on a public website
+
+The owner opens **Sites → select a website → Customers**, previews the records and turns on
+**Customer accounts**. The account area runs on Zixip. A customer needs no workspace seat.
+Guest checkout and booking remain available. Zixip sends verification codes at no extra
+charge. Sending limits apply. Codes never consume CRM email credits.
+
+Each verified email counts once per workspace each calendar month, on first sign-in or use
+of a session from the previous month. Each site still has its own permissions. Guest purchases,
+bookings, invitations and failed sign-ins use no places. At capacity, people already active
+this month keep access. Other customers can sign in after the workspace’s monthly reset or
+when its owner increases the limit.
+
+```ts
+const { usage, add_ons } = await zixip.usage();
+const { used, limit, remaining, resets_on } = usage.active_customers_this_month;
+const pack = add_ons.find((item) => item.name === 'customerAccounts');
+```
+
+MCP exposes the same fields through `whoami`. The owner can review a pack at `pack?.buy_url`
+when available. Let the owner confirm all purchases. Keep billing data out of public site files.
+
+Read the link in the authenticated build process. This example produces the entire navigation
+item for a live site with accounts enabled. A page can use the same URL for a button.
+
+```ts
+const { customerAccountUrl } = await zixip.sites.get(siteId);
+const accountLink = customerAccountUrl
+  ? `<a href="${customerAccountUrl}" rel="noreferrer">My account</a>`
+  : '';
+```
+
+An assistant gets the same public URL from `list_sites` as `customer_account_url`. The link
+requires no browser script. Keep keys, sign-in forms and customer history out of site files.
+
+- A customer can save an individual hosted-site booking from its confirmation. In the built-in
+  cart, checking **Save to my account** requires the order email and offers a save link beside
+  the payment or handoff link. A guest goes directly to the usual checkout.
+- For a custom cart, call `cartCheckout({ email, navigate: false, offerAccount })` with the
+  buyer's choice. Keep `order.url` for payment or handoff. Only when present, show
+  `order.accountUrl` privately to that buyer in a separate link with `target="_blank"` and
+  `rel="noreferrer"`. Keep that invitation out of storage, analytics and payment redirects.
+- Each record needs its own invitation and a code sent to the original email. A customer can
+  return to track saved orders, request returns on handed-over items and cancel or reschedule eligible appointments within the
+  business's notice period. Contact matches, page blocks and team membership confer no access.
+- An owner can replace a lost invitation or revoke one record in **Customers** or **Contacts →
+  select a contact → Customer access**. Share the new link privately. It expires in 24 hours.
+  Turning accounts off ends sessions and cancels unused invitations.
+
+### Let an assistant start a site
+
+The plugin's `deploy_site` accepts `{"name":"Studio","starter":"site","lang":"en"}`
+for a new public contact form. Choose `"starter":"tool"` for a new private team tool.
+With the SDK use an authenticated server or CLI client.
+
+```ts
+const launch = await zixip.sites.start({ kind: 'tool', name: 'Equipo', lang: 'es' });
+console.log(launch.url, launch.site.state, launch.site.checking);
+```
+
+Both paths keep existing sites intact. Use files for updates. Check `declarableAccess`
+on `sites.list()` or `declarable_access` on `list_sites` before requesting access.
+The tool starts with `lead:read`. Only for requested edits pass `editable: true` in the SDK
+or `access: ["lead:read","lead:write"]` in the plugin. Check for a pending safety review
+before sharing the version. Open private tools with a workspace account.
+
+A normal hosted site needs no SDK until it uses a feature. The starter files already load a
+single browser module in parallel with the stylesheet. Keep the module preload and dynamic
+import URLs identical. These are same-origin ES modules, with no global or credential.
+
+| Starter      | Module                   | First SDK download, gzipped | Exports                                 |
+| ------------ | ------------------------ | --------------------------- | --------------------------------------- |
+| Contact site | `/_zixip/sdk/contact.js` | 5.4 KB                      | `attachForms`, `attachForm`, `readForm` |
+| Private tool | `/_zixip/sdk/tool.js`    | 10.9 KB                     | `forSite`, `attachData`, `fillRecord`   |
+
+The business template waits until the form approaches the viewport. Keep submission disabled
+until the form is connected. For a shop, booking widget or signature pad load `core.js` once
+with `defer`, then run setup in another deferred script after it. The npm package includes the CLI
+and type declarations. Never serve the package itself to visitors.
+
+You can also prepare a folder locally with Node.js 20 or newer. `init` requires a new
+folder. It and `--dry-run` work offline without a credential. Check `zixip --help` for
+these flags if you have an older installation.
+
+```sh
+zixip init ./contact --name "Café Luna" --lang es
+zixip deploy ./contact --dry-run
+zixip login
+zixip whoami
+zixip deploy ./contact --site cafeluna
+```
+
+Review the folder, workspace and address before the final command. A matching address in
+the workspace replaces the current version. Use the dashboard to upload the folder if the
+installed CLI doesn't list these commands.
+
+### Publish from a server
 
 A site is your own static files (HTML, CSS, JS, images, fonts) served at
 `https://{slug}.zixip.app`, or on your own domain. Every deploy is a version you can roll back
-to; files are stored by SHA-256, so a redeploy uploads only what changed. Needs a **write key**.
-Every plan can build sites (`sites.max`: Free 1, Starter 1, Pro 3, Business 20); on Free a site is
-a private preview (`state: 'preview'`) until the workspace upgrades. The MCP server (`deploy_site`)
+to. Files are stored by SHA-256, so a redeploy uploads only what changed. Server scripts use a **write key** stored outside the site folder.
+Every plan publishes sites (`sites.max`: Free 1, Starter 1, Pro 3, Business 20). On Free a site
+lives only at its zixip.app address, each version goes live after a safety check of a few
+seconds, and it gets 1,000 views by people a month (`viewsThisMonth`, `viewsMonthlyLimit`): past
+that it rests (`state: 'resting'`, a "back soon" page) until the 1st. Starter and up have no
+limit. The MCP server (`deploy_site`)
 deploys the same way from an AI app.
 
 ```ts
@@ -146,7 +261,7 @@ const { url, deploy } = await zixip.sites.publish({
     'img/logo.png': await readFile('logo.png'), // bytes, strings or Blobs
   },
 });
-console.log(url, deploy.versionNo, deploy.safety); // https://cafeluna.zixip.app 1 pending
+console.log(url, deploy.versionNo, deploy.safety, deploy.waitsForCheck);
 ```
 
 From a folder (Node, Bun, Deno), or from the terminal:
@@ -158,7 +273,7 @@ await deployDir(zixip, 'dist', { site: 'cafeluna', spa: true });
 
 ```sh
 zixip login   # once: signs in through your browser
-zixip deploy ./dist --site cafeluna [--name "Café Luna"] [--spa] [--gtm GTM-XXXXXXX]
+zixip deploy ./dist --site cafeluna --name "Café Luna"
 zixip sites
 ```
 
@@ -166,7 +281,7 @@ Without a folder, `deploy` uses the
 current one, or its build folder (`dist`, `out`, `build`) when it has no `index.html`. It warns
 about what won't work on a static site: forms that post to another server, calls to `/api/…` or
 `.php`, pasted Tag Manager or Meta Pixel snippets (`inspectSiteFiles` in `@zixip/sdk/node` runs the
-same checks). On Free, or for a private site, it prints the preview or sign-in link.
+same checks). For a private site, it prints the sign-in link.
 
 **Google Tag Manager.** `sites.update(id, { gtmId: 'GTM-XXXXXXX' })` (or `--gtm`) loads the
 container on every page and lets Google Analytics, Google Ads and Meta Pixel send data. A pasted
@@ -178,17 +293,30 @@ workspace was created.
 credential for lead capture:
 
 ```html
-<form data-zixip-form data-zixip-name="Contact">
-  <input name="name" /> <input name="email" type="email" required />
-  <textarea name="message"></textarea> <button>Send</button>
+<form method="post" data-zixip-form data-zixip-name="Contact">
+  <fieldset disabled>
+    <label>Name <input name="name" /></label>
+    <label>Email <input name="email" type="email" required /></label>
+    <label>Message <textarea name="message"></textarea></label>
+    <button>Send</button>
+  </fieldset>
+  <p role="status" data-zixip-status>Loading form…</p>
 </form>
 <div id="qr"></div>
-<script src="/_zixip/sdk.js"></script>
-<script>
-  Zixip.attachForms(); // leads land in Contacts with a follow-up
-  Zixip.use('qr').then(() => {
+<script src="/_zixip/sdk/core.js" defer></script>
+<script type="module">
+  const statusLine = document.querySelector('[data-zixip-status]');
+  try {
+    await Zixip.attachForms();
+    document.querySelector('form[data-zixip-form] fieldset').disabled = false;
+    statusLine.textContent = '';
+  } catch {
+    statusLine.textContent = 'The form could not load. Refresh this page to try again.';
+  }
+  if (window.Zixip) {
+    await Zixip.use('qr');
     document.querySelector('#qr').innerHTML = Zixip.qrSvg(location.origin);
-  });
+  }
 </script>
 ```
 
@@ -197,14 +325,85 @@ Views are counted at the edge (`sites.stats(id, { days })`). Your own form code 
 published private sites, the SDK submits through the site's own origin using the visitor's live
 member session.
 
+**Internal tools (private sites that act as the member).** Deploy a private site with `access`
+(`sites.publish({ …, visibility: 'private', access: ['lead:read'] })`, MCP `deploy_site`
+`access`) and its code calls the API as whoever opened it, with their role and no key:
+`const zixip = Zixip.forSite(); await zixip.me(); zixip.contacts.list({ tag: 'vip' })`. Each
+member agrees once (again when the access or the deployer changes). Such a version runs scripts
+only from its own files (no inline `<script>`, `on*=` or CDN scripts) and gets no service
+workers. Render records as text: `Zixip.attachData()` fills `[data-zixip-list="contacts"]` from
+its `<template>` with `data-zixip-field` (never `innerHTML`: contact names come from strangers).
+Never copy CRM records into the site's files. With `'lead:write'` too it can change contacts,
+follow-ups, deals and the inbox, only from a click (`user_gesture_required` otherwise); past 25
+changes in an hour the member confirms "allow 100 more" in Zixip (the SDK opens the page, fires
+`zixip:confirm` with `{ confirmUrl }`, waits, and sends the change again). The same window, for
+that one call and showing exactly what it does, comes each time a site sends an email, deletes,
+creates a link or changes where one goes (`'link:write'`, `'link:publish'`), takes a page offline
+or back online (`'page:publish'`), or changes more than 25 records at once. Links from a site come a
+page at a time (`links.listPaged({ limit: 200 })`). Creating contacts and editing a page's
+content stay with the dashboard or the AI. MCP `site_kit` `{ kind: 'internal_tool' }` has a starter
+with its CSS and JS as files.
+
+To check that folder locally and publish it on Zixip, use these commands. The check needs no
+credentials. Publishing needs a workspace member who can publish and holds each permission.
+
+```sh
+zixip init ./team --private --name "Team"
+zixip deploy ./team --private --access lead:read --dry-run
+zixip login
+zixip deploy ./team --site my-team --private --access lead:read
+```
+
+The same files are available in code. Review the tool first. The final call publishes it
+using the server-side client above.
+
+```ts
+import { siteStarter } from '@zixip/sdk/starters';
+
+const team = siteStarter({ kind: 'tool', name: 'Team', lang: 'en' });
+const result = await zixip.sites.publish({ name: 'Team', slug: 'my-team', ...team });
+console.log(result.preview?.url ?? result.url);
+```
+
+Use the access flags on each version that needs them. Add `lead:write` only after
+reviewing the broader editing permissions it grants. This enables the follow-up button. A read-only contact list needs only
+`lead:read`. For a TypeScript tool built with a bundler, use the member entry. It lists
+the supported methods in your editor. The SDK gets its identity and version from the hosted page.
+
+```ts
+import { forMemberSite } from '@zixip/sdk/member';
+import { attachData } from '@zixip/sdk/data';
+
+const client = forMemberSite();
+const me = await client.me();
+if (me.can.includes('lead:read')) await attachData({ client });
+```
+
+Keep this code in a JavaScript file served with the tool. Leave authorization headers
+and API keys out. The browser script uses the same member client for `Zixip.forSite()`
+on a private site that declares workspace access. Email history stays in the dashboard.
+Email to one contact needs confirmation there for every private-tool send.
+
+Lists include `contacts`, `tasks`, `deals`, `inbox`,
+`links` (`link:read`) and `pages` (`page:read`). For a page, the `url` field in list
+markup shows its first short address. Zixip hosts the files, signs members in and serves
+the current records. No customer server, database or secret key in the page is needed.
+
 **Limits:** 200 files, 5 MB each, 25 MB per version, `index.html` required, web file types only
 (`SITE_FILE_TYPES`); the SDK checks them before uploading. **CSP:** a page may only `fetch` and
 post forms to itself and the Zixip API (scripts, styles, images and fonts from any https CDN
 are fine), so third-party form backends don't work: use `data-zixip-form`. A version with
 password or card fields is held for review (`state: 'in_review'`).
 
-`site.state` is one of `live`, `preview` (Free: only through `sites.preview(id)`'s link),
-`empty`, `archived`, `in_review` or `blocked`.
+`site.state` is one of `live`, `resting` (Free: past its month's views), `preview` (a workspace that can't publish),
+`empty`, `archived`, `in_review` or `blocked`. When `site.checking` is true, the new
+version is waiting for a safety check. Re-read `sites.get(id)` before announcing that
+version as live. During the wait an earlier approved public version may remain online.
+For an update after human review, pass the reviewed site's `updatedAt` as
+`expectedUpdatedAt`. In the plugin pass `updated_at` from `list_sites` as `expected_updated_at`.
+On conflict, read the current site and review again.
+Never upload secrets. Local checks catch known key formats and private key headers, but
+cannot identify every credential or inspect every binary.
 
 **Your domain:** `domains.add('www.brand.com')`, publish the DNS records, `domains.verify(id)`,
 then `domains.setUse(id, { use: 'site', siteId })`.
@@ -215,22 +414,23 @@ dashboard's; `zixip.links.qrSvg(linkId)` draws a short link's dynamic code in it
 
 ## Browser modules
 
-The browser script (`/_zixip/sdk.js` on a hosted site, `https://app.zixip.com/api/sdk.js`
-anywhere else) is a small core, about 8.9 KB gzipped, that puts `window.Zixip` on the page (about
-1.9 KB once `qrSvg()` leaves it: it stays in the core, sync, until about 2026-12-22, for sites AI
-apps built calling it directly). Each
-feature is a module fetched from `sdk/` next to the script, once, the first time the page uses it.
-Before this split the script was one 58,960-byte file (20,667 B gzipped).
+The browser script (`/_zixip/sdk/core.js` on a hosted site, `https://app.zixip.com/api/sdk/core.js`
+anywhere else) sets up `window.Zixip` in about 2.4 KB gzipped. Each feature loads once, on
+demand. The sizes below include each module's shared imports. A browser that has already
+loaded a shared file reuses it. Existing pages at `/_zixip/sdk.js` or `/api/sdk.js` keep their
+synchronous QR encoder. With the smaller script, call `await Zixip.use('qr')` before drawing.
 
 | Module      | What loads it                                                                                                                     | Functions                                                                                                                   | Size (gzipped) |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `forms`     | `form[data-zixip-form]` in the HTML, a call to `attachForms()`, or `Zixip.use('forms')`                                           | `attachForms()`, `attachForm()`, `readForm()`                                                                               | about 4.3 KB   |
-| `signature` | `input[data-zixip-signature]` in the HTML (sets itself up), or `attachSignatures()`                                               | `attachSignatures()`                                                                                                        | about 1.0 KB   |
-| `products`  | `[data-zixip-product]` or `[data-zixip-products]` in the HTML, a call, or `Zixip.use('products')`                                 | `products()`, `siteProducts()`, `attachProducts()`, `fillProduct()`                                                         | about 1.3 KB   |
-| `booking`   | `[data-zixip-booking]` in the HTML, a call to `attachBooking()`, or `Zixip.use('booking')`                                        | `attachBooking()`                                                                                                           | about 4.2 KB   |
-| `cart`      | `[data-zixip-cart]`, `[data-zixip-add]` or `[data-zixip-cart-count]` in the HTML (sets itself up), a call, or `Zixip.use('cart')` | `attachCart()`, `addToCart()`, `cartQuote()`, `cartCheckout()`, `cartSetup()`, `cartItems()`, `clearCart()`, `setCartQty()` | about 6.5 KB   |
-| `qr`        | `Zixip.use('qr')`                                                                                                                 | `qrSvg()`                                                                                                                   | about 7.1 KB   |
-| `client`    | the first call on `new Zixip({ apiKey })` or `Zixip.forSite()`, or `verifyWebhook()`                                              | the REST client, errors, `verifyWebhook()`                                                                                  | about 12.9 KB  |
+| `forms`     | `form[data-zixip-form]` in the HTML, a call to `attachForms()`, or `Zixip.use('forms')`                                           | `attachForms()`, `attachForm()`, `readForm()`                                                                               | about 6.5 KB   |
+| `signature` | `input[data-zixip-signature]` in the HTML (sets itself up), or `attachSignatures()`                                               | `attachSignatures()`                                                                                                        | about 1.2 KB   |
+| `products`  | `[data-zixip-product]` or `[data-zixip-products]` in the HTML, a call, or `Zixip.use('products')`                                 | `products()`, `siteProducts()`, `attachProducts()`, `fillProduct()`                                                         | about 1.9 KB   |
+| `data`      | `[data-zixip-list]` in the HTML, or `attachData()` from a private tool                                                            | `attachData()` renders text and returns `{ reload }`                                                                        | about 1.9 KB   |
+| `booking`   | `[data-zixip-booking]` in the HTML, a call to `attachBooking()`, or `Zixip.use('booking')`                                        | `attachBooking()`                                                                                                           | about 5.8 KB   |
+| `cart`      | `[data-zixip-cart]`, `[data-zixip-add]` or `[data-zixip-cart-count]` in the HTML (sets itself up), a call, or `Zixip.use('cart')` | `attachCart()`, `addToCart()`, `cartQuote()`, `cartCheckout()`, `cartSetup()`, `cartItems()`, `clearCart()`, `setCartQty()` | about 6.8 KB   |
+| `qr`        | `Zixip.use('qr')`                                                                                                                 | `qrSvg()`                                                                                                                   | about 7.2 KB   |
+| `member`    | The first `Zixip.forSite()` request from a tool with workspace access                                                             | Member identity, CRM, links and pages                                                                                       | about 11.2 KB  |
+| `client`    | A full REST client or a public site's API call                                                                                    | REST resources and errors. Webhook verification and publishing load separately                                              | about 16.3 KB  |
 
 - The data attributes start fetching their module as soon as the script runs, so it's usually there
   by the time the page calls it.
@@ -248,6 +448,52 @@ Before this split the script was one 58,960-byte file (20,667 B gzipped).
 
 - `Zixip.NotFoundError` and the other error classes answer `instanceof` before the `client` module
   arrives.
+
+## Business records
+
+Start with Jobs or define a collection for repairs, applications or equipment. Use a trusted
+workspace client with `record:manage` to create collections. Publish after reviewing the impact.
+
+```ts
+const jobs = await zixip.records.template('en');
+const draft = await zixip.records.draft(jobs);
+// Present draft.impact to the person reviewing the collection before proceeding.
+const collection = await zixip.records.publish(draft.collection.id, draft.collection.version);
+const job = await zixip.records.create(collection.id, {
+  revision: collection.revision,
+  title: 'Office cleaning',
+  reference: 'VISIT-001',
+  values: { status: 'Scheduled', service: 'Deep clean' },
+});
+await zixip.records.update(job.id, {
+  version: job.version,
+  revision: job.revision,
+  values: { status: 'In progress' },
+});
+```
+
+`records.collections()` lists definitions. Use `records.discard(id, version)` to drop an unpublished draft after review. `records.assignees()` lists eligible people. Use stable field keys, integer minor units for money,
+ISO dates and timestamps with an offset. Pass a contact ID and an assignee's workspace user ID
+as `contactId` and `assigneeId`. A relation stores a target record ID. Photos use
+`setPhoto(id, key, file, { version, revision })` after saving. Only JPEG, PNG or WebP images up to
+5 MB and 16 megapixels are accepted. Use `photo(id, key)` to fetch authenticated JPEG bytes.
+On a conflict, reload the record and collection, then review before retrying.
+
+Call `importCsv(id, { revision, csv })` first to preview up to 250 rows. Use headers `title`,
+`reference`, optional `contact_id` and `assignee_id`, and stable keys. Set `commit: true` after
+review. Invalid rows block the batch and existing references are skipped. For `records.exportCsv`,
+sign in as an owner or admin with `lead:export`. Choose extra columns via `fields`.
+
+Start with the [private jobs example](https://github.com/zixip/sdk/tree/main/examples/assigned-work)
+or ask MCP for `site_kit` with `kind: "assigned_work"`. Deploy its files with private visibility.
+A private tool uses `forMemberSite().records` with `record:read` to list collections, list assigned
+records and fetch one. Add `record:write` to edit only enabled fields. Public sites collect requests
+with forms. Only a signed-in owner can share selected information from Records with a customer.
+
+For staff who need only their own jobs, choose **Team → Assigned work** (role `worker`).
+A staff invitation uses a team seat. Existing keys and connected apps retain their original scopes.
+When `whoami` lacks `record:read`, authorize a new connection or use a new private workspace key.
+Creating collections, importing and assigning work require `record:manage`.
 
 ## Inventory: products, prices and stock
 
@@ -284,9 +530,9 @@ button):
   <a data-zixip-field="url" data-zixip-buy>Buy</a>
   <span data-zixip-sold-out hidden>Sold out</span>
 </article>
-<script src="/_zixip/sdk.js"></script>
-<script>
-  Zixip.attachProducts();
+<script src="/_zixip/sdk/core.js" defer></script>
+<script type="module">
+  await Zixip.attachProducts();
 </script>
 ```
 
@@ -366,7 +612,7 @@ await zixip.links.setDeepLink(linkId, true);
 const { preview, deepLink } = await zixip.links.sharing(linkId);
 ```
 
-## Sales: a shop on a page
+## Sales on pages and websites
 
 A `shop` block on a page shows Inventory live (all products, a category, or a pick) with prices
 and stock. Visitors fill a cart; "Order" records the order and sends them to the shop's checkout:
@@ -374,27 +620,68 @@ WhatsApp, a text message, your own payment page or email. Zixip never takes the 
 need `lead:read` to read and `lead:write` to move:
 
 ```ts
-const fresh = await zixip.orders.list({ status: 'new' }).toArray();
-await zixip.orders.setStatus(fresh[0].id, 'confirmed'); // counted stock goes out of Inventory
-await zixip.orders.setStatus(fresh[0].id, 'cancelled'); // and comes back
-const { orders, revenue, top } = await zixip.orders.summary({ days: 30 });
+const requests = await zixip.orders.list({ attention: 'requests' }).toArray();
+const outstanding = await zixip.orders.list({ attention: 'balance_due' }).toArray();
+const shipped = await zixip.orders.list({ stage: 'shipped' }).toArray();
+const { orders, revenue, balances, top } = await zixip.orders.summary({ days: 30 });
 ```
 
-CLI: `zixip orders`, `orders confirm 12`, `orders paid 12`, `orders cancel 12`.
+The summary groups orders placed in that period by currency. Revenue is accepted sales less credits
+and refunds. Balances show actual receipts, amounts still due and unrefunded cancelled deposits in minor units.
+
+Open the right order and confirm the action with the seller. An order can be paid before or
+after delivery. Confirming or marking it paid deducts counted stock once. Cancelling or
+resetting releases stock before dispatch. After dispatch use returns and inspection.
+
+```ts
+// The seller accepted this delivery order and has received a $10 deposit on it.
+let order = await zixip.orders.get(orderId);
+order = await zixip.orders.setStatus(order.id, 'confirmed', { version: order.version });
+order = await zixip.orders.update(order.id, {
+  version: order.version,
+  change: { action: 'payment', amountMinor: 1000, method: 'cash' },
+});
+const { receivedMinor, dueMinor, refundDueMinor, netMinor } = order.balance;
+```
+
+Pass one `change` per update. Use the returned `version` for the next step. On conflict,
+read the order again and check what happened before repeating any operation. Monetary amounts
+are in the currency’s minor units. A null `dueMinor` means a price is missing. A refund reduces
+net receipts. A credit reduces the unpaid balance. Neither updates fulfillment.
+
+| Change                                                                             | When to use it                                                                            |
+| ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `{action:'preparing'}`                                                             | Start work on a confirmed or paid order.                                                  |
+| `{action:'ready'}` then `{action:'collected',quantities}`                          | Pickup, including partial collection.                                                     |
+| `{action:'shipped',quantities,tracking}` then `{action:'delivered',quantities}`    | Record each shipment and handover. Tracking is an optional public code.                   |
+| `{action:'return_received',quantities}` or `{action:'return_declined',quantities}` | Only receive goods in hand. Only decline requested units.                                 |
+| `{action:'inspected',quantities:[{line:0,qty:2,restock:1}]}`                       | Inspect two returned units and add one sellable unit to the original stock.               |
+| `{action:'payment',amountMinor,method}` or `{action:'refund',amountMinor,method}`  | Record money already collected or returned. Choose `cash`, `card`, `transfer` or `other`. |
+| `{action:'credit',amountMinor}` or `{action:'reverse',entryVersion}`               | Reduce an unpaid balance or correct the last financial entry without deleting history.    |
+
+`quantities` is an array such as `[{line:0,qty:1}]`. Positions start at zero in the original
+order, even if a variant changes later. Refunds, credits and corrections need `crm:manage`.
+Use optional `reference` for a private receipt identifier only. Never enter card or bank details.
+Read `order.history.events` newest first, then `orders.get(id,{beforeVersion:nextVersion})` when
+`history.nextVersion` is present. Use `history.reversible.version` for a correction when available. Other attention filters are `inspection` and `refund_due`.
+
+Use `zixip orders --attention requests --json` and `zixip orders get <id> --json`. For an approved
+change run `zixip orders update <id> <file.json>` with a file like
+`{"version":2,"change":{"action":"preparing"}}`. Status shortcuts include `orders confirm 12`,
+`orders paid 12` and `orders cancel 12`. Enabled rules may send an email to the matching buyer.
+Public website code must never call staff order methods. Link to the customer account instead.
 
 ### Payments, delivery, coupons and variants
 
-Shops can take payments online on the seller's **own Stripe account** (Starter and up): the owner
-connects it in the dashboard (Sales → Payments & delivery), buyers pay on Stripe-hosted Checkout
-and the money goes straight to them. Zixip never holds it and adds no fee. Online orders arrive in
-Sales once paid (`channel: 'online'`, `payment: 'paid'`); refunds are made in Stripe and the order
-follows. Webhooks: `order.paid`, `order.refunded`. Zixip only provides the software: the seller contracts with
-Stripe directly, and disputes, chargebacks, refunds, fees and taxes are between them, their buyer and
-Stripe (Terms, "Online payments").
+Hosted shops can hand orders to WhatsApp, SMS, email or the seller’s checkout link. An order
+in Sales confirms that Zixip received it. Check payment with the seller before marking it paid.
+
+The SDK also supports deployments with Stripe Connect. The public service does not currently
+offer this integration. Check `shop.payments()` for `available`, `included` and
+`account?.chargesEnabled` before offering it. Refunds on connected accounts follow the provider.
 
 ```ts
 await zixip.shop.updateSettings({
-  online: 'also', // Pay now next to the shop's own channel ('only', or 'off')
   delivery: true,
   deliveryFee: 5,
   deliveryCurrency: 'USD',
@@ -411,6 +698,8 @@ const paidOnline = await zixip.orders.list({ payment: 'paid' }).toArray();
 
 On a hosted site, the `cart` module adds a cart that checks out the same way (see
 [Browser modules](#browser-modules) and `llms.txt`).
+
+To acknowledge an order by email, see [CRM email](#crm-email).
 
 ## Bookings: appointments
 
@@ -441,9 +730,9 @@ On a hosted site, no key and no extra cost for pages that don't book:
 
 ```html
 <div data-zixip-booking></div>
-<script src="/_zixip/sdk.js"></script>
-<script>
-  Zixip.attachBooking();
+<script src="/_zixip/sdk/core.js" defer></script>
+<script type="module">
+  await Zixip.attachBooking();
 </script>
 ```
 
@@ -460,19 +749,29 @@ and lock it to your website (`https://shop.example`) so other sites can't use it
 **No code: wire any HTML form.** Fields named `name`, `email`, `phone`, `company` and `message`
 fill the contact; any other field is kept as an answer, labelled by its `<label>`; a ticked
 `consent` box records the consent sentence; a checked `newsletter` box (never pre-ticked) subscribes
-them to your newsletters. People who send it show up in Contacts, with their
+them to your newsletters (not another contact who shares their phone). People who send it show up in Contacts, with their
 message on the timeline and a follow-up booked for whoever made the key.
 
 ```html
-<form data-zixip-form data-zixip-name="Contact page" data-zixip-tags="website">
-  <input name="name" placeholder="Name" />
-  <input name="email" type="email" placeholder="Email" required />
-  <textarea name="message"></textarea>
-  <button>Send</button>
+<form method="post" data-zixip-form data-zixip-name="Contact page" data-zixip-tags="website">
+  <fieldset disabled>
+    <label>Name <input name="name" autocomplete="name" /></label>
+    <label>Email <input name="email" type="email" required /></label>
+    <label>Message <textarea name="message"></textarea></label>
+    <button>Send</button>
+  </fieldset>
+  <p role="status" data-zixip-status>Loading form…</p>
 </form>
-<script src="https://app.zixip.com/api/sdk.js"></script>
-<script>
-  Zixip.attachForms({ publishableKey: 'zx_pub_…' });
+<script type="module">
+  const statusLine = document.querySelector('[data-zixip-status]');
+  try {
+    const { attachForms } = await import('https://app.zixip.com/api/sdk/contact.js');
+    attachForms({ publishableKey: 'zx_pub_…' });
+    document.querySelector('form[data-zixip-form] fieldset').disabled = false;
+    statusLine.textContent = '';
+  } catch {
+    statusLine.textContent = 'The form could not load. Refresh this page to try again.';
+  }
 </script>
 ```
 
@@ -524,43 +823,44 @@ a key locked to websites refuses other sites' pages (`origin_not_allowed`), each
 submissions per 10 minutes (`RateLimitError`), and your plan's contact limit holds
 (`LimitReachedError`).
 
-## In the browser (secret keys)
+## Choosing credentials for browser code
 
-The API answers cross-origin calls made with any API key (CORS `*`, no cookies), so the full
-client works from any page. But anything in a public page can be read by anyone who opens it,
-and a read key can read your contacts. So:
+- **Hosted public site.** Use `contact.js` for a contact form or `core.js` for several
+  features. Zixip supplies the site identity.
+- **Hosted private tool.** Declare the permissions the tool needs and let each member sign in.
+  In a separate `app.js` file loaded with `type="module"`, check the current member's access.
 
-- **Public pages:** use a publishable key (above).
-- **Internal tools and dashboards** (behind your own login): a read or write key is fine, or
-  better, call your own server and keep the key there.
-- **Write keys stay server-side**, always: environment variables, secret stores, Workers
-  secrets. Revoke a leaked key in **Integrations → AI apps and API keys**; its requests fail at
-  once.
+```js
+import { forSite } from '/_zixip/sdk/tool.js';
 
-With the script tag, `new Zixip({ apiKey })` loads the `client` module on its first call:
-
-```html
-<script src="https://app.zixip.com/api/sdk.js"></script>
-<script>
-  const zixip = new Zixip({ apiKey: 'zx_live_…' }); // behind your own login only
-  zixip.analytics.scans({ days: 7 }).then((stats) => console.log(stats.total));
-</script>
+const client = forSite();
+const me = await client.me();
+if (me.can.includes('lead:read')) {
+  const { total } = await client.contacts.list();
+  document.querySelector('#count').textContent = String(total);
+}
 ```
+
+- **External website.** Use a publishable key for lead capture. For operations that require
+  a secret key, call the SDK from a trusted server.
+- **Secret keys.** Keep both read and write keys out of HTML, scripts and browser storage.
+  Anyone who can run the app can inspect its network requests, even after sign-in.
+  Revoke an exposed key in **Integrations → AI apps and API keys**.
 
 Any key can also be locked to websites when it's created (`allowedOrigins`): requests without a
 matching `Origin` header, including from servers, are then refused.
 
 ## What a key can do
 
-| Key access | Permissions                                                                                                           |
-| ---------- | --------------------------------------------------------------------------------------------------------------------- |
-| `public`   | `lead:capture` only (`leads.capture`): safe in a public page, every plan                                              |
-| `read`     | `link:read`, `page:read`, `lead:read`, `analytics:read`                                                               |
-| `write`    | read + `link:write`, `link:publish`, `page:write`, `page:publish`, `lead:write`, `lead:capture`, `integration:manage` |
+| Key access | Permissions                                                                                                                                                                            |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `public`   | `lead:capture` only (`leads.capture`): safe in a public page, every plan                                                                                                               |
+| `read`     | `link:read`, `page:read`, `lead:read`, `record:read`, `analytics:read`                                                                                                                 |
+| `write`    | read + `link:write`, `link:publish`, `page:write`, `page:publish`, `lead:write`, `lead:capture`, `integration:manage`, `crm:manage`, `mail:broadcast`, `record:write`, `record:manage` |
 
 A key's permissions are also limited to what its creator can still do. Read and write keys work on
 every plan (since 2026-12-11). A few things need a signed-in session in Zixip's own app instead: the CSV
-exports (`contacts.exportCsv`, `pages.responses.exportCsv`, which need `lead:export`),
+exports (`contacts.exportCsv`, `pages.responses.exportCsv`, `records.exportCsv`, which need `lead:export`),
 `leadEmails.set`, and the resources under [Internal](#internal-signed-in-zixip-app-only).
 Deleting a workspace or an account is never in the SDK: the owner does it in person in Settings
 → Danger zone.
@@ -569,8 +869,9 @@ Deleting a workspace or an account is never in the SDK: the owner does it in per
 
 Everything at once, as one ZIP of CSV and JSON (contacts, form responses, deals, tasks, orders,
 products, links, pages, sites, the team, daily analytics), built in the background and kept for
-2 days. A read key is enough; a key's export lists teammates by name and role, without emails.
-One at a time per workspace, up to 10 a day.
+up to 2 days. A key's export lists teammates by name and role. Only signed-in managers can
+include team email addresses, business records and private photos. Erasing a contact expires
+previous download links and stops pending ZIPs. Request one at a time, up to 10 a day.
 
 ```ts
 const zip = await zixip.exports.createAndDownload(); // asks, waits, downloads
@@ -841,11 +1142,78 @@ A first logged touch moves a `new` contact to `contacted`.
 
 ## CRM email
 
-Email a contact from the CRM, one to one: it goes out from your team, and their reply lands on
-the contact's timeline. Sending needs `lead:write` (a write key) and the plan's email allowance.
+Use **Write email** in Contacts, Inbox or Settings → Email to choose one saved contact. An order
+or deal with a linked email opens the same composer. For automatic messages, only a signed-in
+workspace owner can use **Settings → Email → Automatic emails**. Choose a rule, review the
+sender and plain-text message, switch on **Send automatically**, then save. Rules start off and
+can be saved while off. No email provider, hosting account or webhook is needed on your side.
+
+An owner can also ask a connected AI app to prepare the message. Use `list_email_flows`,
+then `draft_email_flow` with the chosen event, plain-text subject and body. Include the
+listed rule `version` and pending draft's `draftId` as `draft_id` when revising. Give the owner
+the returned `reviewUrl`. They can preview, edit, discard, save while off or explicitly enable
+it in the dashboard. A draft never sends or replaces a live email.
+
+The SDK does the same through the owner's write connection from trusted code. This example
+prepares a new message and leaves any existing configuration alone.
+
+```ts
+const event = 'order_received';
+const { flows, drafts } = await zixip.mail.flows.list();
+const pending = drafts.find((item) => item.event === event);
+if (pending) {
+  console.log(pending.reviewUrl);
+} else if (!flows.some((item) => item.event === event)) {
+  const draft = await zixip.mail.flows.draft(event, {
+    subject: 'We received your order',
+    body: 'Thank you for ordering. Reply here if you have any questions.',
+  });
+  console.log(draft.reviewUrl);
+}
+```
+
+Choose `form_received`, `order_received`, `deal_won` or a separate order update. Options include
+`order_confirmed`, `order_preparing`, `order_ready`, `order_shipped`, `order_delivered`,
+`order_collected`, `order_cancelled`, `order_return`, `order_payment` and `order_refund`.
+Owners enable these individually under **Settings → Email → Automatic emails → Order updates**.
+Messages include the order number, change, applicable quantity, amount or tracking code in the
+body. Keep the text accurate for partial updates. Omit `from` to use the shared sender.
+To revise, first confirm the change with the owner and supply the current `version` and
+`draftId` where present. On a conflict, fetch the latest state. A private site cannot manage
+these rules. Draft links require sign-in and expire when the underlying grant or rule changes.
+
+| Rule           | When a message can go out                                                                                                                        |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Form received  | A page form or public website capture includes the contact’s email. At most once per contact in 24 hours.                                        |
+| Order received | An order reaches Sales with a matching contact email. The message includes the order number and any priced total. It says nothing about payment. |
+| Deal won       | The deal is won and has a linked contact. Reopening the deal does not send a second message. Private tool edits are excluded.                    |
+
+For a command-line agent with an owner sign-in, run `zixip email-flows --json` first.
+For example, when no rule or draft exists yet, the agent can prepare an acknowledgment.
+
+```sh
+zixip email-flows draft order_received --subject "Order received" --body "We received your order. Reply here with any questions."
+```
+
+For existing rules pass `--rule-version` and for an approved draft replacement also pass
+`--draft-id`. Share the review link with the owner. The command never sends or enables a rule.
+
+Use `<input type="email" name="email">` in a labelled website form. The standard cart already
+offers an optional email field for orders handed to sellers. Suppressed and unsubscribed
+addresses are skipped. Rules use the workspace’s contact email allowance on Starter and up.
+Replies appear in Inbox and on the contact. Changes to a rule cancel its pending sends.
+Private tools skip automatic emails. Members confirm direct email in Zixip.
+
+For a manual send, look up the person with `contacts.list({ q, hasEmail: true })` and pass
+the reviewed address in `expectedEmail` to `contacts.emails.send`. It only checks for a changed
+recipient. The address always comes from that contact. Check `flowEvent` in email history to
+avoid duplicate follow-ups. Use newsletters for promotions and only with subscribed contacts.
+
+Sending from your own backend requires `lead:write` and the plan’s email allowance.
 
 ```ts
 const email = await zixip.contacts.emails.send(contactId, {
+  expectedEmail: 'omar@example.com', // optional safeguard against contact edits
   subject: 'Your quote',
   body: 'Hi Omar,\n\nHere it is: https://cafeluna.com/quote\n\nAna',
   completeTaskId: task.id, // optional: the follow-up this email finishes
@@ -860,20 +1228,27 @@ await zixip.contacts.emails.reply(contactId, thread[0].id, {
 ```
 
 - **Plain text in, text and HTML out.** Links in `body` become clickable. The recipient sees
-  `fromName` (default "{your name} at {workspace}"; with an API key, the workspace's name).
+  `fromName`, which defaults to your name and workspace. A key uses its creator’s name when
+  available. Automatic rules use the workspace name.
 - **Replies come back to the CRM.** Every email carries a private reply-to address; the
   contact's answer is saved as an `in` email (`status: 'received'`, `inReplyToId` set) and shows
-  on the timeline as an `email` event. When a teammate sent the original (the app, or Claude
-  through MCP on their behalf), they also get the reply in their inbox; an API key has no inbox.
+  on the timeline as an `email` event. The teammate who sent it also gets a reply notification,
+  including the creator of a key or the owner who enabled the rule.
 - **Status:** `queued` → `sent` → `delivered`; `bounced` or `complained` when the recipient's
-  server or the person refused it; `failed` with `error: 'suppressed' | 'failed'`.
+  server or the person refused it. A `failed` email includes a reason in `error`. Check with the
+  recipient before resending if the reason is `unconfirmed_timeout`.
 - **Timeline:** sending writes an `email` event (`{ emailId, direction, subject, snippet }`),
-  moves a `new` contact to `contacted`, and `contacts.get` returns the contact's `emails`.
+  and `contacts.get` returns the contact’s `emails`. Only a manual send moves a `new` contact
+  to `contacted`.
 
 **Sender domains.** Without one, mail goes from the workspace's shared address
 (`settings.defaultFrom`, e.g. `cafeluna@mail.zixip.com`). To send as `ana@cafeluna.com`, add the
 domain and publish its workspace-specific TXT record and three DKIM CNAME records (needs
-`integration:manage`; write keys have it):
+`integration:manage`; write keys have it). Records with `optional: true` are recommended for
+inbox placement: a bounce domain (an MX with `priority` and an SPF TXT on
+`zixip-bounce.{domain}`; the domain's own SPF stays as it is) and a DMARC TXT when the domain has
+none. They drop off the list once they're in place, and Zixip checks the domain on its own every
+few minutes:
 
 ```ts
 const { id, records } = await zixip.mail.domains.add('cafeluna.com');
@@ -946,8 +1321,11 @@ await zixip.inbox.assign([open.data[0].id], teammateId);
 await zixip.inbox.setStatus([open.data[0].id], 'done');
 ```
 
+People who share a phone are one contact. When the name on a message isn't the contact's, the
+thread's `submittedName` has it (null otherwise), so show `submittedName ?? contact?.name`.
+
 Changing stages needs `crm:manage` (Owners, Admins). The **Sales** role (`sales`) works contacts,
-deals, tasks, orders, bookings and the inbox, and nothing else.
+deals, tasks, orders, bookings, the inbox and assigned records. The **Assigned work** role (`worker`) opens private tools and updates team fields on assigned records without access to the CRM.
 
 ## CLI
 
@@ -964,9 +1342,12 @@ Account:
   zixip whoami                      The key, the workspace, its plan and usage
 
 Sites:
+  zixip init <dir> [--private]      Writes a contact site or read-only private tool
+        [--name <name>] [--lang en|es]   Requires a new folder. Works offline.
   zixip deploy [dir] --site <slug>  Publishes a folder at https://<slug>.zixip.app
         [--name <name>] [--spa] [--private|--public] [--gtm <id>|off] [--note <text>]
-        [--skip-unsupported]
+        [--skip-unsupported] [--access lead:read,lead:write]
+  zixip deploy [dir] --dry-run      Checks files locally without signing in or uploading
   zixip sites                       Lists the sites
   zixip sites versions <slug>       A site's versions, newest first
   zixip sites rollback <slug> [<n>] Serves version n again (default: the one before)
@@ -989,12 +1370,22 @@ Contacts:
   zixip contacts add --email <email> [--name <name>] [--phone <phone>] [--company <c>]
         [--tag <tag>]
 
+Owner-reviewed email:
+  zixip email-flows                 Lists rules and pending drafts
+  zixip email-flows draft <event> --subject <line> --body <text>
+        [--from <verified address>] [--rule-version <id>] [--draft-id <id>]
+      Events include form_received, deal_won, order_received and order updates.
+      Order updates use order_ plus confirmed, preparing, ready, shipped, delivered,
+      collected, cancelled, return, payment or refund. Only the owner can enable them.
+
 Inventory and orders:
   zixip products                    Lists products (SKU, name, price, stock)
   zixip products import <file.csv> [--dry-run] [--no-images]
   zixip products export [file.csv]
   zixip products stock <sku> <+n|-n|=n> [--note <text>]
-  zixip orders [--status new|confirmed|paid|cancelled]
+  zixip orders [--status new|confirmed|paid|cancelled] [--stage <stage>] [--attention <task>]
+  zixip orders get <id> --json
+  zixip orders update <id> <file.json>   One {version, change} entry. May notify the buyer.
   zixip orders confirm|paid|cancel|reopen <number>
 
 Webhooks:
@@ -1009,11 +1400,14 @@ Every command takes:
   -v, --version      The version
 ```
 
+- Saved credentials work only at the API address used to sign in. To change servers, sign
+  in separately. For a custom API in CI set `ZIXIP_BASE_URL` together with `ZIXIP_API_KEY`.
+  Use HTTPS except for local development on localhost. The client refuses API redirects.
 - **The credential:** `--api-key`, then `ZIXIP_API_KEY`, then what `zixip login` saved in
   `~/.config/zixip/config.json` (the browser sign-in, refreshed before it expires, or a key).
 - **Exit codes:** 0 done, 1 the API or the network refused, 2 a mistake in the command. Unknown
   flags are refused. Errors print one line (`ZIXIP_DEBUG=1` shows the stack).
-- `deploy` prints the preview link for a Free preview and the members' sign-in link for a private
+- `deploy` prints a preview link for a workspace without publishing and the members' sign-in link for a private
   site.
 
 ## Reference
@@ -1178,7 +1572,7 @@ method returns the whole response (lists: as a `Page`).
 1. Write `src/resources/<name>.ts`: a class extending `APIResource`, using `this.send(...)`,
    `this.getJson(...)` and `this.paginate(...)`; paths are relative to `/orgs/{org}` and built with
    the `path` tag so ids are encoded.
-2. Register it in `src/client.ts` (a `readonly` field plus `new X(core)` in the constructor).
+2. Register it in `src/client.ts` (a `readonly` field plus `new X(core)` in the constructor). For a member resource shared with tools, register it in `src/workspace-client.ts` and restrict the public types in `src/member.ts` to enabled routes.
 3. Export it from `src/api.ts`, add tests with a mock `fetch`, and a row to the table above.
 
 ## Adding a browser module (contributors)

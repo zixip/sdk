@@ -1,0 +1,113 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #f5f8f7;
+  color: #0d2522;
+  font:
+    1rem/1.5 system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+main {
+  max-width: 46rem;
+  margin: auto;
+  padding: clamp(1rem, 4vw, 3rem) 1rem;
+}
+header,
+li > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+h1,
+h2,
+p,
+ol {
+  margin: 0;
+}
+h1 {
+  font-size: 1.8rem;
+}
+h2 {
+  font-size: 1.125rem;
+}
+header,
+label,
+ol {
+  margin-bottom: 1.25rem;
+}
+label {
+  display: block;
+  font-weight: 600;
+}
+select,
+button {
+  border: 1px solid #becfca;
+  background: white;
+  border-radius: 0.65rem;
+  color: inherit;
+  min-height: 44px;
+  font: inherit;
+  padding: 0.6rem 1rem;
+}
+select {
+  display: block;
+  width: 100%;
+  margin-top: 0.4rem;
+}
+button {
+  background: #08644f;
+  border-color: transparent;
+  color: white;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+:focus-visible {
+  outline: 3px solid #0e8b6c;
+  outline-offset: 3px;
+}
+#workspace,
+#message {
+  color: #485f5a;
+}
+ol {
+  list-style: none;
+  display: grid;
+  gap: 0.875rem;
+  padding: 0;
+}
+li {
+  background: white;
+  border: 1px solid #d8e4df;
+  border-radius: 1rem;
+  padding: 1.25rem;
+}
+li span {
+  background: #e1f7ed;
+  color: #08644f;
+  font-size: 0.875rem;
+  padding: 0.25rem 0.75rem;
+  border-radius: 1rem;
+}
+li p {
+  white-space: pre-line;
+  margin-top: 0.45rem;
+}
+li time {
+  display: block;
+  margin-top: 0.6rem;
+  font-weight: 600;
+}
+#message:not(:empty) {
+  margin-bottom: 1rem;
+}
+[hidden] {
+  display: none;
+}

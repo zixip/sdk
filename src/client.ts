@@ -2,22 +2,21 @@
  * The Zixip API client. One instance per API key (or per signed-in session); it's cheap to
  * create and holds no connections.
  */
+import { Records } from './resources/records.ts';
+import { WorkspaceClient, workspaceHttp } from './workspace-client.ts';
 import { ZixipError } from './errors.ts';
-import { type MetaDocument, type ZixipOptions, siteMeta } from './base.ts';
-import { type HttpClient, type RequestOptions, httpClientFor } from './http.ts';
+import { type ForSiteOptions, siteClientOptions } from './site-options.ts';
+import { type ZixipOptions, siteMeta } from './base.ts';
 import type { ClientCore } from './resource.ts';
 import { Analytics } from './resources/analytics.ts';
 import { ApiKeys } from './resources/apiKeys.ts';
 import { Assets } from './resources/assets.ts';
 import { Billing } from './resources/billing.ts';
 import { Claims } from './resources/claims.ts';
-import { Contacts, LeadEmails } from './resources/contacts.ts';
-import { Deals } from './resources/deals.ts';
+import { LeadEmails } from './resources/contacts.ts';
 import { Orders } from './resources/orders.ts';
 import { Bookings } from './resources/bookings.ts';
 import { Broadcasts } from './resources/broadcasts.ts';
-import { ContactStages } from './resources/contactStages.ts';
-import { Inbox } from './resources/inbox.ts';
 import { Products } from './resources/products.ts';
 import { Shop } from './resources/shop.ts';
 import { Domains } from './resources/domains.ts';
@@ -25,17 +24,15 @@ import { Exports } from './resources/exports.ts';
 import { FormFiles } from './resources/formFiles.ts';
 import { Push } from './resources/push.ts';
 import { Inventory } from './resources/inventory.ts';
-import { Links } from './resources/links.ts';
 import { Mail } from './resources/mail.ts';
-import { Pages } from './resources/pages.ts';
 import { Sites } from './resources/sites.ts';
-import { Crm, Tasks } from './resources/tasks.ts';
-import { Leads } from './resources/leads.ts';
 import { TeamResource } from './resources/team.ts';
 import { Transfers } from './resources/transfers.ts';
 import { Webhooks } from './resources/webhooks.ts';
 import type { Brand, IsoDateTime, KeyAccess, Permission } from './types.ts';
-import { verifyWebhook } from './webhooks-verify.ts';
+/** Load the verifier only on the server path that receives a delivery. */
+export const verifyWebhook: typeof import('./webhooks-verify.ts').verifyWebhook = async (options) =>
+  (await import('./webhooks-verify.ts')).verifyWebhook(options);
 
 export { BASE_URLS, VERSION, siteMeta } from './base.ts';
 export type { MetaDocument, SiteMeta, ZixipOptions } from './base.ts';
@@ -68,7 +65,11 @@ export type UsageResource =
   | 'custom_domains'
   | 'team_seats'
   | 'emails_this_month'
-  | 'visits_this_month';
+  /** Distinct customers active across all public sites in this workspace this month. */
+  | 'active_customers_this_month'
+  | 'visits_this_month'
+  /** The busiest website's views by people this month, against the per-site cap (Free). */
+  | 'busiest_site_views_this_month';
 
 export interface ResourceUsage {
   used: number;
@@ -104,6 +105,8 @@ export interface Usage {
     | { code: string; name: string; billing_details: 'owner_only' };
   features: {
     publish_sites: boolean;
+    /** Google Tag Manager on sites (Analytics, Ads, Meta Pixel); paid plans. */
+    tag_manager: boolean;
     custom_domains: boolean;
     crm: boolean;
     send_email: boolean;
@@ -132,7 +135,7 @@ export interface Usage {
   } | null;
   /** Checkout for the next plan up, ending on a "done" screen; null on the top plan or for non-owners. */
   upgrade_url: string | null;
-  /** Add-ons on sale for this workspace ([] on Free); `buy_url` adds a unit (owners only). */
+  /** Add-ons on sale for this workspace ([] on Free); `buy_url` opens owner confirmation for one unit. */
   add_ons: {
     name: string;
     adds: number;
@@ -154,53 +157,44 @@ export interface Usage {
  * const { id } = await zixip.contacts.create({ name: 'Ana Díaz', email: 'ana@example.com' });
  * await zixip.contacts.followUp(id, { title: 'Send the quote', dueAt: new Date(Date.now() + 86_400_000) });
  */
-export class Zixip {
+export class Zixip extends WorkspaceClient {
   /** Verifies a webhook delivery (also exported as `verifyWebhook`). */
   static readonly verifyWebhook = verifyWebhook;
 
   /**
    * A client for the hosted site this page is on, configured from its meta tags: no key needed.
    * The site's own origin is its credential for lead capture (`leads.capture`, and
-   * `Zixip.attachForms()` uses it on its own); everything else needs a key. Throws outside a
+   * `Zixip.attachForms()` uses it on its own); everything else needs a key. On a private site
+   * that declares access (`deploy … access: ['lead:read']`) the client acts as the signed-in
+   * member instead, with their own permissions: see {@link Zixip.me}. Throws outside a
    * Zixip-hosted page.
    * @example
    * const zixip = Zixip.forSite();
    * await zixip.leads.capture({ email: 'ana@example.com', message: 'Hi!' });
+   * @example
+   * // On a private site deployed with access: ['lead:read']
+   * const me = await zixip.me(); // { name, role, orgId, workspace, can: ['lead:read'] }
+   * const { data: contacts } = await zixip.contacts.list({ limit: 50 });
    */
-  static forSite(
-    options: Omit<ZixipOptions, 'apiKey' | 'baseUrl' | 'brand'> & { document?: MetaDocument } = {},
-  ): Zixip {
-    const { document: doc, ...rest } = options;
-    const meta = siteMeta(doc);
-    if (!meta) {
+  static forSite(options: ForSiteOptions = {}): Zixip {
+    const config = siteClientOptions(options);
+    if (!config) {
       throw new ZixipError({
         code: 'not_a_site',
-        message:
-          'Zixip.forSite() runs on a Zixip-hosted site (its pages carry <meta name="zixip-site"> and <meta name="zixip-api">)',
+        message: 'Zixip.forSite() requires a Zixip-hosted site',
       });
     }
-    return new Zixip({ ...rest, baseUrl: meta.apiUrl });
+    return new Zixip(config);
   }
 
   /** The hosted site this page is on (from its meta tags), or null. */
   static readonly siteMeta = siteMeta;
 
   readonly #options: ZixipOptions;
-  readonly #http: HttpClient;
-  #orgId: Promise<string> | undefined;
-
   // ── Resources ───────────────────────────────────────────────────────────────────────────────
   // To add one: write `src/resources/<name>.ts` (a class extending APIResource), add a field
   // here, e.g. `readonly invoices: Invoices;` + `this.invoices = new Invoices(core);` below, and
   // export the file from `src/index.ts`.
-  /** CRM contacts, their notes, logged activities and emails. */
-  readonly contacts: Contacts;
-  /** CRM tasks and follow-ups. */
-  readonly tasks: Tasks;
-  /** Lead capture from website forms (works with a publishable key). */
-  readonly leads: Leads;
-  /** CRM deals and the pipeline. */
-  readonly deals: Deals;
   /** Inventory: products with prices and stock (menus, sites and QR labels use them). */
   readonly products: Products;
   /** Sales: orders placed on shop pages and site carts (handed over, or paid online). */
@@ -211,20 +205,10 @@ export class Zixip {
   readonly bookings: Bookings;
   /** Newsletters to subscribed contacts: drafts, audiences, tests, sending and their results. */
   readonly broadcasts: Broadcasts;
-  /** The pipeline's stages: rename, reorder, add and archive. */
-  readonly contactStages: ContactStages;
-  /** The shared inbox: form messages, email replies and bookings, assigned and done/open. */
-  readonly inbox: Inbox;
-  /** CRM-wide lookups (teammates who can own work). */
-  readonly crm: Crm;
   /** New-lead email notifications. */
   readonly leadEmails: LeadEmails;
   /** CRM email: usage and sender domains (sending is `contacts.emails`). */
   readonly mail: Mail;
-  /** Short links, QR codes, routing and names. */
-  readonly links: Links;
-  /** Pages, their versions, stats and form responses. */
-  readonly pages: Pages;
   /** Image and PDF uploads for pages. */
   readonly assets: Assets;
   /** Hosted sites: deploy HTML/CSS/JS, versions, rollback and stats. */
@@ -253,29 +237,20 @@ export class Zixip {
   readonly formFiles: FormFiles;
   /** This person's push notifications and devices (signed-in session only, ADR-0026). */
   readonly push: Push;
+  declare readonly records: Records;
 
   constructor(options: ZixipOptions = {}) {
+    const http = workspaceHttp(options);
+    super(options, http, Records);
     this.#options = { ...options };
-    this.#http = httpClientFor(options);
-    if (options.orgId) this.#orgId = Promise.resolve(options.orgId);
-
-    const core: ClientCore = { http: this.#http, orgId: (o) => this.#resolveOrgId(o) };
-    this.contacts = new Contacts(core);
-    this.tasks = new Tasks(core);
-    this.leads = new Leads(core);
-    this.deals = new Deals(core);
+    const core: ClientCore = { http, orgId: (o) => this.orgId(o) };
     this.products = new Products(core);
     this.orders = new Orders(core);
     this.shop = new Shop(core);
     this.bookings = new Bookings(core);
     this.broadcasts = new Broadcasts(core);
-    this.contactStages = new ContactStages(core);
-    this.inbox = new Inbox(core);
-    this.crm = new Crm(core);
     this.leadEmails = new LeadEmails(core);
     this.mail = new Mail(core);
-    this.links = new Links(core);
-    this.pages = new Pages(core);
     this.assets = new Assets(core);
     this.sites = new Sites(core);
     this.analytics = new Analytics(core);
@@ -292,65 +267,9 @@ export class Zixip {
     this.inventory = new Inventory(core);
   }
 
-  /** The base URL requests go to (no trailing slash). */
-  get baseUrl(): string {
-    return this.#http.config.baseUrl;
-  }
-
-  /**
-   * The API key in use and its workspace (`GET /key`). Needs an API key.
-   * @example const { key, org } = await zixip.whoami(); // key.access: 'read' | 'write'
-   */
-  async whoami(options?: RequestOptions): Promise<WhoAmI> {
-    const me = await this.#http.request<WhoAmI>({ method: 'GET', path: '/key' }, options);
-    this.#orgId ??= Promise.resolve(me.org.id);
-    return me;
-  }
-
-  /**
-   * The workspace's plan, what it includes and how much of each limit is used (like the MCP's
-   * whoami). Any key that can read links can call it.
-   * @example
-   * const { plan, usage } = await zixip.usage();
-   * console.log(plan.name, `${usage.links.used}/${usage.links.limit ?? '∞'} links`);
-   */
-  async usage(options?: RequestOptions): Promise<Usage> {
-    const orgId = await this.#resolveOrgId(options);
-    return this.#http.request<Usage>(
-      { method: 'GET', path: `/orgs/${encodeURIComponent(orgId)}/usage` },
-      options,
-    );
-  }
-
-  /** The workspace id requests target: the `orgId` option, or the API key's (looked up once). */
-  orgId(options?: RequestOptions): Promise<string> {
-    return this.#resolveOrgId(options);
-  }
-
   /** A client for another workspace with the same settings (useful with a session). */
   withOrg(orgId: string): Zixip {
     return new Zixip({ ...this.#options, orgId });
-  }
-
-  #resolveOrgId(options?: RequestOptions): Promise<string> {
-    if (this.#orgId) return this.#orgId;
-    if (!this.#options.apiKey) {
-      return Promise.reject(
-        new ZixipError({
-          code: 'missing_org_id',
-          message: 'Pass `orgId` when using a session instead of an API key',
-        }),
-      );
-    }
-    const lookup = this.#http
-      .request<WhoAmI>({ method: 'GET', path: '/key' }, { signal: options?.signal })
-      .then((me) => me.org.id);
-    this.#orgId = lookup;
-    // A failed lookup isn't cached: the next request tries again.
-    lookup.catch(() => {
-      if (this.#orgId === lookup) this.#orgId = undefined;
-    });
-    return lookup;
   }
 }
 

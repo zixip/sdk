@@ -4,7 +4,7 @@
  * `whsec_…`, shown when you add the endpoint). Runs on Bun; the same code works in Workers, Deno
  * and Node 20+ with any framework that gives you the raw body.
  *
- *   ZIXIP_WEBHOOK_SECRET=whsec_… bun packages/sdk/examples/webhook-receiver.ts
+ *   ZIXIP_WEBHOOK_SECRET=whsec_… bun examples/webhook-receiver.ts
  *
  * After publishing: `import { verifyWebhook } from '@zixip/sdk/webhooks'` (it pulls in nothing else).
  */

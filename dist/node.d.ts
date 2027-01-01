@@ -3,6 +3,7 @@ import type { RequestOptions } from './http.ts';
 import { type SiteWarning } from './inspect.ts';
 import { type SiteDeployOptions, type SitePublishResult, type SiteVisibility } from './resources/sites.ts';
 export { inspectSiteFiles, type SiteWarning, type SiteWarningKind } from './inspect.ts';
+export { decodeSiteText, strictScriptProblems, siteCredentialError, siteFileError, siteTarget, type StrictProblem, } from './site-files.ts';
 export interface ReadSiteDirOptions {
     /**
      * Leave out files of types a site can't serve (`README.md`, `.wasm`, ...) instead of failing.

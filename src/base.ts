@@ -1,12 +1,12 @@
 /**
  * What every entry shares and nothing heavy: the version, where each brand's API lives, the client
- * options and a hosted site's meta tags (no runtime imports). The browser core (`/_zixip/sdk.js`) and the forms module
+ * options and a hosted site's meta tags (no runtime imports). The browser core (`/_zixip/sdk/core.js`) and the forms module
  * use this without pulling in the API client and its resources.
  */
 import type { FetchLike } from './http.ts';
 import type { Brand } from './types.ts';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 
 /** Zixip's free short-link domain (codes, names and QR codes); `zixipDomains.free`. */
 export const FREE_LINK_DOMAIN = 'zixip.to';
@@ -19,8 +19,8 @@ export const BASE_URLS: Record<Brand, string> = {
 
 export interface ZixipOptions {
   /**
-   * An API key (`zx_live_...` or `ut_live_...`), sent as `Authorization: Bearer`. Keep write keys
-   * on a server. Omit it to use the signed-in session's cookies instead (same-origin apps).
+   * An API key (`zx_live_...` or `ut_live_...`), sent as `Authorization: Bearer`. Keep read and
+   * write keys on a server. Omit it to use the signed-in session's cookies instead (same-origin apps).
    */
   apiKey?: string | undefined;
   /**
@@ -42,6 +42,17 @@ export interface ZixipOptions {
   headers?: Record<string, string> | undefined;
   /** `include` / `same-origin` to send session cookies (Zixip's own app). Unset by default. */
   credentials?: RequestInit['credentials'] | undefined;
+  /**
+   * Set by `Zixip.forSite()` on a private site that declares access (`<meta name="zixip-access">`):
+   * the client calls as the signed-in member through the site's own `/_zixip`, refuses what the
+   * site didn't declare, and waits for a user gesture before writes (ADR-0027).
+   */
+  siteAccess?: readonly string[] | undefined;
+  /**
+   * Set by `Zixip.forSite()` with `siteAccess` (`<meta name="zixip-version">`): the version this
+   * page belongs to, sent with every member call. Only the live version's pages are answered.
+   */
+  siteVersion?: string | undefined;
 }
 
 /** What a hosted site's pages carry (injected at the edge into every HTML response). */
@@ -50,6 +61,13 @@ export interface SiteMeta {
   siteId: string;
   /** `<meta name="zixip-api">`: the API the site talks to, e.g. `https://app.zixip.com/api`. */
   apiUrl: string;
+  /**
+   * `<meta name="zixip-access">`: what a private site's code may do as the signed-in member, e.g.
+   * `['lead:read']`; empty on every other site.
+   */
+  access: string[];
+  /** `<meta name="zixip-version">`: the version this page belongs to, on those sites; else ''. */
+  version: string;
 }
 
 /** The smallest `document` {@link siteMeta} needs (tests pass a fake). */
@@ -70,7 +88,16 @@ export function siteMeta(
   const siteId = read('zixip-site');
   const apiUrl = read('zixip-api');
   if (!siteId || !/^https?:\/\//.test(apiUrl)) return null;
-  return { siteId, apiUrl: apiUrl.replace(/\/+$/, '') };
+  const access = read('zixip-access')
+    .split(/\s+/)
+    .filter((p) => /^[a-z_]+:[a-z_]+$/.test(p));
+  const version = read('zixip-version');
+  return {
+    siteId,
+    apiUrl: apiUrl.replace(/\/+$/, ''),
+    access,
+    version: /^[0-9a-f-]{36}$/.test(version) ? version : '',
+  };
 }
 
 export function baseUrlOf(options: ZixipOptions): string {

@@ -3,7 +3,7 @@
  * The CRM: add a contact with a follow-up for tomorrow, then walk the newest contacts (pages are
  * fetched as you go).
  *
- *   bun packages/sdk/examples/contacts.ts ana@example.com "Ana Díaz"
+ *   bun examples/contacts.ts ana@example.com "Ana Díaz"
  *
  * After publishing: `import { ConflictError, Zixip } from '@zixip/sdk'`.
  */

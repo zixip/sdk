@@ -1,7 +1,7 @@
 {
   "name": "@zixip/sdk",
-  "version": "0.1.0",
-  "description": "Official TypeScript SDK and CLI for Zixip: deploy websites with forms, analytics and QR codes built in, and use the links, pages, CRM and webhooks APIs. Runs in Node 20+, Bun, Deno, Cloudflare Workers and browsers.",
+  "version": "0.2.0",
+  "description": "Official Zixip SDK and CLI for hosted websites, private tools, CRM, bookings, business records, orders, inventory, links and QR codes.",
   "keywords": [
     "ai-agents",
     "api",
@@ -75,6 +75,26 @@
       "import": "./dist/site-products.js",
       "default": "./dist/site-products.js"
     },
+    "./data": {
+      "types": "./dist/site-data.d.ts",
+      "import": "./dist/site-data.js",
+      "default": "./dist/site-data.js"
+    },
+    "./member": {
+      "types": "./dist/member.d.ts",
+      "import": "./dist/member.js",
+      "default": "./dist/member.js"
+    },
+    "./site-files": {
+      "types": "./dist/site-files.d.ts",
+      "import": "./dist/site-files.js",
+      "default": "./dist/site-files.js"
+    },
+    "./starters": {
+      "types": "./dist/starters.d.ts",
+      "import": "./dist/starters.js",
+      "default": "./dist/starters.js"
+    },
     "./qr": {
       "types": "./dist/qr.d.ts",
       "import": "./dist/qr.js",
@@ -92,7 +112,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli.js",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && bun scripts/compact.ts && chmod +x dist/cli.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test"
   },
@@ -100,7 +120,7 @@
     "uqr": "0.1.3"
   },
   "devDependencies": {
-    "@types/bun": "1.4.5",
+    "@types/bun": "1.5.0",
     "@types/node": "26.6.11",
     "typescript": "7.0.2"
   },

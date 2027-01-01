@@ -1,33 +1,27 @@
+/**
+ * Hosted sites: your own HTML, CSS, JS and images, live at `https://{slug}.zixip.app` (or a
+ * custom domain) with no server, database or DNS to set up. Every deploy is a new version; any
+ * earlier one can be published again (rollback). Reading needs `page:read`, deploying and
+ * changing `page:publish` (write keys have both), stats `analytics:read`.
+ *
+ * Files are content-addressed: `deploy()` hashes each file (SHA-256), asks which hashes the
+ * workspace doesn't have yet, uploads only those, then publishes the manifest. Deploying the same
+ * site again uploads only what changed.
+ *
+ * On a hosted site, our features work with zero config: `<form data-zixip-form>` + the script tag
+ * + `Zixip.attachForms()` sends leads to the CRM (the site's own origin is its credential), views
+ * are counted at the edge, and `Zixip.qrSvg()` draws QR codes.
+ */
 import { type RequestOptions } from '../http.ts';
 import { APIResource } from '../resource.ts';
-import type { IsoDateTime } from '../types.ts';
-/** What a site may hold. Checked by the API on every deploy; the SDK checks them first. */
-export declare const SITE_LIMITS: {
-    /** Files per version. */
-    readonly files: 200;
-    /** Bytes per file (5 MB). */
-    readonly fileBytes: number;
-    /** Bytes per version (25 MB). */
-    readonly versionBytes: number;
-    /** Characters per path. */
-    readonly pathLength: 200;
-};
-/** File extensions a site may serve, with the content type each is served as. */
-export declare const SITE_FILE_TYPES: Readonly<Record<string, string>>;
-/** Whether deploying these bytes at this path requires text content review. */
-export declare function siteTextPath(filePath: string): boolean;
-/**
- * A file's path as the site serves it (`assets/app.js`; a leading `./` or `/` is dropped), or
- * null when the API would refuse it: `..`, hidden files, characters other than letters, digits,
- * `.`, `_`, `-`, or a type a site can't serve (see {@link SITE_FILE_TYPES}).
- */
-export declare function sitePath(raw: string): string | null;
+import type { IsoDateTime, Permission } from '../types.ts';
+export { sha256Hex, SITE_LIMITS, SITE_FILE_TYPES, sitePath, siteTextPath } from '../site-rules.ts';
 export interface SiteVersion {
     versionNo: number;
     fileCount: number;
     totalBytes: number;
     /**
-     * The content checks' verdict: `pending` (outbound links still being scanned, served),
+     * The content checks' verdict: `pending` (check `site.checking` before sharing),
      * `clean`, `flagged` (password or card fields, or a brand in the address: held until staff
      * review it) or `blocked`.
      */
@@ -37,21 +31,28 @@ export interface SiteVersion {
     /** Staff reviewed it (a reviewed flagged version is served). */
     reviewed: boolean;
     note: string;
+    /**
+     * What this version's code may do as the member who opens the private site (ADR-0027), e.g.
+     * `['lead:read']`; empty for most versions.
+     */
+    access: Permission[];
     createdAt: IsoDateTime;
 }
 /**
- * What visitors get now. `preview`: the workspace's plan can't publish sites yet (Free), so the
- * site is served only through a private preview link (`sites.preview()`); it goes live as soon as
- * the workspace upgrades.
+ * What visitors get now. `resting`: the site used this month's views on a plan that caps them
+ * (Free, `viewsMonthlyLimit`), so visitors see a "back soon" page until the 1st; an upgrade puts
+ * it back at once. `preview`: the workspace's plan can't publish sites, so the site is served only
+ * through a private preview link (`sites.preview()`); it goes live as soon as the workspace
+ * upgrades.
  */
-export type SiteState = 'live' | 'preview' | 'empty' | 'archived' | 'in_review' | 'blocked';
+export type SiteState = 'live' | 'resting' | 'preview' | 'empty' | 'archived' | 'in_review' | 'blocked';
 /**
  * Who can open a site: `public` (everyone) or `private` (only signed-in members of the
  * workspace; anyone else is asked to sign in to Zixip).
  */
 export type SiteVisibility = 'public' | 'private';
 /**
- * An ordinary Free preview opens until `expiresAt`. For a workspace-private site, `url` is
+ * An ordinary preview opens until `expiresAt`. For a workspace-private site, `url` is
  * its sign-in address. Each visitor needs their own workspace membership.
  */
 export interface SitePreview {
@@ -75,7 +76,16 @@ export interface Site {
      * tags inside it (Google Analytics, Google Ads, Meta Pixel) can send data.
      */
     gtmId: string | null;
+    /**
+     * Whether the plan runs Tag Manager (paid plans; not Free). Without it, `gtmId` can't be set and
+     * one kept from a paid plan isn't loaded.
+     */
+    tagManager: boolean;
+    /** When the owner enables customer accounts, link to this URL. Never embed a sign-in form. */
+    customerAccountUrl?: string;
     state: SiteState;
+    /** True while the selected public version waits for a safety check. */
+    checking?: boolean;
     /** The version being served. */
     published: SiteVersion | null;
     /** Custom domains serving it (see `domains.setUse`). */
@@ -87,8 +97,40 @@ export interface Site {
     }[];
     /** Human views in the last 30 days. */
     views30d: number;
+    /** Human views this calendar month, in the workspace's timezone. */
+    viewsThisMonth: number;
+    /**
+     * Views a month the plan allows each site (Free: 1,000), or `null` for no limit. Past it the
+     * site rests (`state` `resting`) until the 1st.
+     */
+    viewsMonthlyLimit: number | null;
+    /**
+     * What the live version's code may do as the signed-in member who opens the site (a private
+     * site that declares `access`), or `null` when it declares nothing.
+     */
+    memberApi?: SiteMemberApi | null;
     createdAt: IsoDateTime;
     updatedAt: IsoDateTime;
+}
+/** A private site's member API (`Zixip.forSite()` as the member who opened it). */
+export interface SiteMemberApi {
+    /** What the live version declares (`access` on deploy). */
+    declared: Permission[];
+    /** What its code can do now: declared, held by whoever deployed and published it. */
+    granted: Permission[];
+    /**
+     * Why some or all of it is off (the deployer or publisher no longer holds it, or left), with
+     * their name; deploying or publishing it again restores it. Null when all of it is on.
+     */
+    off: {
+        reason: 'deployer' | 'publisher';
+        name: string | null;
+        missing: Permission[];
+    } | null;
+    /** Who deployed the live version. */
+    deployedBy: {
+        name: string | null;
+    } | null;
 }
 /** A site with its version history (newest first, up to 50) and the served version's files. */
 export interface SiteDetail extends Site {
@@ -103,7 +145,7 @@ export interface SiteList {
     sites: Site[];
     /** Sites the plan allows (`sites.max`). */
     max: number;
-    /** Sites go live; false (Free) keeps them as private previews until the workspace upgrades. */
+    /** Sites go live; false keeps them as private previews until the workspace upgrades. */
     canPublish: boolean;
     /** File storage the workspace uses (each distinct file once) and may use. */
     storage: {
@@ -117,6 +159,8 @@ export interface SiteList {
     };
     /** The caller can deploy and change sites. */
     canWrite: boolean;
+    /** Scopes this caller can grant a private site. Null when the plan lacks member access. */
+    declarableAccess: ('lead:read' | 'lead:write' | 'record:read' | 'record:write' | 'link:read' | 'link:write' | 'link:publish' | 'page:read' | 'page:publish')[] | null;
 }
 export interface SiteCreateInput {
     /** Up to 80 characters. */
@@ -129,6 +173,8 @@ export interface SiteCreateInput {
     visibility?: SiteVisibility;
 }
 export interface SiteUpdateInput {
+    /** Reject the change if someone has edited the site since you read it. */
+    expectedUpdatedAt?: IsoDateTime;
     name?: string;
     /** Moves the site to another address (the old one stops serving). */
     slug?: string;
@@ -145,6 +191,8 @@ export interface SiteUpdateInput {
 }
 /** The version a deploy created. */
 export interface SiteDeploy {
+    /** True while a new public version must wait for the safety check. */
+    waitsForCheck?: boolean;
     /** The site id. */
     id: string;
     versionId: string;
@@ -154,18 +202,24 @@ export interface SiteDeploy {
     /** `pending`: live now while its links are scanned. `flagged`: held until staff review it. */
     safety: 'pending' | 'flagged';
     reasons: string[];
+    /** What the version's code may do as the member who opens the site. */
+    access?: Permission[];
 }
 export interface SiteStats {
     days: number;
     /** Every view (bots included) and human views. */
     views: number;
     humanViews: number;
+    /** Workspace calendar days, oldest first, including days with zero views. */
     daily: {
         day: string;
         views: number;
         humanViews: number;
     }[];
-    /** Where human visitors came from (instagram, google, direct, qr, ...). */
+    /**
+     * Where human visitors came from: `qr`, `nfc`, `link` (the workspace's own QR codes, NFC tags and
+     * short links), `instagram`, `search`, `direct`… (`ViewSource`).
+     */
     sources: {
         source: string;
         views: number;
@@ -190,10 +244,18 @@ export type SiteFiles = Record<string, SiteFileContent> | readonly {
     content: SiteFileContent;
 }[];
 export interface SiteDeployOptions {
+    /** Reject a stale publish. sites.publish fills this from the selected site by default. */
+    expectedUpdatedAt?: IsoDateTime;
     /** Turn the single-page fallback on or off with this deploy. */
     spa?: boolean;
     /** What changed, for the version history (up to 200 characters). */
     note?: string;
+    /**
+     * Private sites only: what this version's code may do as the signed-in member who opens it
+     * (`['lead:read']`), with no key in the page. You need each permission yourself; each member
+     * agrees before it first runs as them. Such a version runs only scripts from its own files.
+     */
+    access?: Permission[];
     /** Parallel uploads (default 4). */
     concurrency?: number;
     /** Called after each file is uploaded. */
@@ -215,24 +277,26 @@ export interface SiteDeployResult {
     /** Files whose bytes were sent (the rest were already stored). */
     uploaded: number;
     /**
-     * A preview link on Free, or the member sign-in address of a private site.
+     * A preview link for a workspace without publishing, or the member sign-in address of a private site.
      */
     preview?: SitePreview;
 }
 export interface SitePublishInput extends SiteDeployOptions {
+    /** Refuse to replace an existing site matched by slug or name. */
+    createOnly?: boolean;
     /** The site's name; also how an existing site is found when `slug` is omitted. */
     name: string;
     /** The subdomain. Finds the workspace's site with it, or creates one. */
     slug?: string;
     files: SiteFiles;
     /**
-     * Who can open it. Omitted: a new site is public and an existing one keeps its setting. Set
-     * before the files go up, so a site turning private never serves them to everyone.
+     * Who can open it. Omitted: a new site is public and an existing one keeps its setting. Making
+     * a site public with a new version never publishes the previous private files.
      */
     visibility?: SiteVisibility;
 }
 export interface SitePublishResult extends SiteDeployResult {
-    /** Its address (on Free, or when private, open it with `preview.url`). */
+    /** Its address. For a private site or preview, use `preview.url`. */
     url: string;
     /** The site was created by this call. */
     created: boolean;
@@ -243,12 +307,16 @@ export interface PreparedFile {
     bytes: Uint8Array<ArrayBuffer>;
     sha256: string;
 }
-/** SHA-256 of `bytes` as hex, with WebCrypto. */
-export declare function sha256Hex(bytes: Uint8Array): Promise<string>;
-export declare function prepareSiteFiles(files: SiteFiles, hash?: (bytes: Uint8Array) => Promise<string>): Promise<PreparedFile[]>;
+/** File checks and conversions load only when publishing, never when opening a team tool. */
+export declare function prepareSiteFiles(files: SiteFiles, hash?: (bytes: Uint8Array) => Promise<string>, access?: readonly string[]): Promise<PreparedFile[]>;
 /** `zixip.sites`. */
 export declare class Sites extends APIResource {
     #private;
+    /** Publish a new contact site or private tool. Never replaces an existing site. */
+    start(input: import('../starters.ts').StarterOptions & {
+        name: string;
+        slug?: string;
+    }, options?: RequestOptions): Promise<SitePublishResult>;
     /** Every site of the workspace (archived ones included), the plan's limit and storage. */
     list(options?: RequestOptions): Promise<SiteList>;
     /** One site with its versions and the files being served. */
@@ -275,7 +343,7 @@ export declare class Sites extends APIResource {
      */
     publishVersion(siteId: string, versionNo: number, options?: RequestOptions): Promise<SiteDetail>;
     /**
-     * An hour-long link for an ordinary Free preview, or a member sign-in address for a private site.
+     * An hour-long link for an ordinary preview, or a member sign-in address for a private site.
      * @example const { url } = await zixip.sites.preview(siteId);
      */
     preview(siteId: string, to?: {

@@ -13,6 +13,8 @@ export type {
   ZixipOptions,
 } from './client.ts';
 export * from './errors.ts';
+export { SITE_MEMBER_ROUTES } from './site-member.ts';
+export type { SiteMember, SiteMemberRoute } from './site-member.ts';
 export { buildQuery } from './http.ts';
 export type {
   FetchLike,
@@ -28,7 +30,8 @@ export type { Page, PageFetcher } from './pagination.ts';
 export { APIResource } from './resource.ts';
 export type { ClientCore } from './resource.ts';
 export * from './types.ts';
-export * from './webhooks-verify.ts';
+export { verifyWebhook } from './client.ts';
+export type * from './webhooks-verify.ts';
 
 export * from './resources/analytics.ts';
 export * from './resources/apiKeys.ts';
@@ -52,6 +55,7 @@ export * from './resources/mail.ts';
 export * from './resources/orders.ts';
 export * from './resources/pages.ts';
 export * from './resources/products.ts';
+export * from './resources/records.ts';
 export * from './resources/shop.ts';
 export * from './resources/sites.ts';
 export * from './resources/tasks.ts';

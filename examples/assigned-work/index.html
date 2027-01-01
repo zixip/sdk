@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>My work</title>
+    <link rel="stylesheet" href="/app.css" />
+    <link rel="modulepreload" href="/_zixip/sdk/tool.js" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <p id="workspace"></p>
+          <h1 id="title">My work</h1>
+        </div>
+        <button id="refresh" type="button" disabled>Refresh</button>
+      </header>
+      <label id="picker" hidden>
+        <span id="label">Collection</span>
+        <select id="collection" disabled></select>
+      </label>
+      <p id="message" role="status">Loading assignments…</p>
+      <ol id="work"></ol>
+      <button id="more" type="button" hidden>Show more</button>
+    </main>
+  </body>
+</html>

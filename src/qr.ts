@@ -14,6 +14,19 @@
  * It depends only on `uqr`.
  */
 import { QrCodeDataType, encode } from 'uqr';
+import type { QrDesign } from './types.ts';
+
+/** Shared by the dashboard, link downloads and API. Square position markers stay distinct
+ * beside text and graphics. Rounded modules join their neighbours at every scale. */
+export const DEFAULT_LINK_QR = {
+  v: 1,
+  fg: '#000000',
+  bg: '#FFFFFF',
+  modules: 'rounded',
+  finders: 'square',
+  logo: null,
+  frame: null,
+} as const satisfies QrDesign;
 
 export type QrModuleStyle = 'square' | 'rounded' | 'dots';
 export type QrFinderStyle = 'square' | 'rounded' | 'circle';

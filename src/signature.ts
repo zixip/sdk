@@ -25,18 +25,26 @@ const MAX = 19_900;
 function pad(input: HTMLInputElement) {
   if (input.dataset.zixipPad) return;
   input.dataset.zixipPad = '1';
+  const es = input.closest('[lang]')?.getAttribute('lang')?.startsWith('es');
   const wrap = document.createElement('div');
-  wrap.style.cssText = 'display:grid;gap:6px;justify-items:end;margin:4px 0';
+  wrap.style.cssText =
+    'display:grid;grid-template-columns:minmax(0,1fr);gap:.375rem;justify-items:end;margin:.5rem 0';
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
   canvas.setAttribute('role', 'img');
-  canvas.setAttribute('aria-label', input.getAttribute('aria-label') ?? 'Signature pad');
+  canvas.setAttribute(
+    'aria-label',
+    input.getAttribute('aria-label') ?? (es ? 'Dibuja tu firma' : 'Draw your signature'),
+  );
   canvas.style.cssText =
-    'display:block;width:100%;height:auto;aspect-ratio:3/1;border:1px dashed currentColor;border-radius:8px;touch-action:none;cursor:crosshair;background:transparent';
+    'display:block;box-sizing:border-box;width:100%;height:auto;aspect-ratio:3/1;border:1px dashed currentColor;border-radius:.875rem;touch-action:none;cursor:crosshair;background:linear-gradient(currentColor,currentColor) center 80% / 88% 1px no-repeat';
   const clear = document.createElement('button');
   clear.type = 'button';
-  clear.textContent = input.dataset.zixipClear ?? 'Clear';
+  clear.textContent = input.dataset.zixipClear ?? (es ? 'Borrar firma' : 'Clear signature');
+  clear.style.cssText =
+    'font:inherit;font-size:.875rem;cursor:pointer;min-height:2.75rem;padding:0 .875rem;border:1px solid currentColor;border-radius:.75rem;background:transparent;color:inherit';
+  clear.disabled = true;
   wrap.append(canvas, clear);
   input.before(wrap);
 
@@ -63,6 +71,7 @@ function pad(input: HTMLInputElement) {
     if (points >= 2) input.dataset.zixipStrokes = parts.join(' ');
     else delete input.dataset.zixipStrokes;
     input.required = required && points < 2;
+    clear.disabled = points < 1;
   };
   const reset = () => {
     parts = [];
@@ -77,7 +86,7 @@ function pad(input: HTMLInputElement) {
     ctx.lineWidth = 3;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = getComputedStyle(input).color;
+    ctx.strokeStyle = getComputedStyle(canvas).color;
     const p = at(e);
     if (size > MAX) return;
     down = true;

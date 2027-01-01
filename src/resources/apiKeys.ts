@@ -14,6 +14,8 @@ export interface ApiKey {
   access: KeyAccess;
   /** Claude can manage the team with it, through MCP only (never the REST API). */
   team: boolean;
+  /** The connected OAuth app's name, or null for keys created by a person. */
+  app?: string | null;
   /** Websites whose pages may use it; empty for anywhere. */
   allowedOrigins: string[];
   createdBy: string | null;

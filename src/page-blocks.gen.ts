@@ -2,13 +2,23 @@
 // validates pages with): don't edit. Run `bun run page-blocks` in packages/sdk after it changes.
 /* oxlint-disable */
 
-/** A page's look: a palette preset, button shape and fill, font, header layout and favicon. */
+/** A page's look: a palette preset, brand color, button shape and fill, font, header layout and favicon. */
 export type PageTheme = {
   preset: "paper" | "night" | "teal" | "sand" | "forest" | "berry" | "ocean" | "sunset" | "mono" | "lavender" | "mint" | "midnight" | "coral" | "slate";
+  /** A hex color, #RRGGBB. */
+  brand?: string;
   button?: "rounded" | "pill" | "square";
-  fill?: "solid" | "outline";
+  fill?: "solid" | "outline" | "shadow" | "glass";
   font?: "system" | "serif" | "rounded" | "mono";
-  header?: "centered" | "left" | "banner";
+  header?: "illustrated" | "centered" | "left" | "banner";
+  coverArt?: "valley" | "grove" | "coast" | "arcade" | "bloom" | "prism" | "tide" | "flare" | "fold";
+  coverHeight?: "short" | "medium" | "tall";
+  avatarStyle?: "circle" | "rounded" | "square" | "logo" | "hidden";
+  showDetails?: boolean;
+  cardStyle?: "soft" | "flat" | "outline" | "shadow";
+  cardCorners?: "square" | "small" | "rounded";
+  spacing?: "compact" | "regular" | "spacious";
+  singleColumn?: boolean;
   icon?: {
     type: "photo";
   } | {
@@ -24,6 +34,50 @@ export type PageTheme = {
     /** 1–2 characters. */
     text: string;
   };
+  background?: {
+    type: "color";
+    /** A hex color, #RRGGBB. */
+    color: string;
+  } | {
+    type: "gradient";
+    /** A hex color, #RRGGBB. */
+    from: string;
+    /** A hex color, #RRGGBB. */
+    to: string;
+    /** 0–360. */
+    angle?: number;
+  } | {
+    type: "image";
+    /** A UUID (an uploaded asset or an Inventory product). */
+    asset: string;
+    tone?: "dark" | "light";
+    blur?: boolean;
+  } | {
+    type: "pattern";
+    pattern: "dots" | "grid" | "diagonal" | "waves";
+    /** A hex color, #RRGGBB. */
+    color?: string;
+  };
+  /** A hex color, #RRGGBB. */
+  buttonColor?: string;
+  headingFont?: "system" | "serif" | "rounded" | "mono" | "inter" | "dm-sans" | "manrope" | "montserrat" | "outfit" | "nunito" | "space-grotesk" | "oswald" | "playfair-display" | "lora" | "fraunces" | "caveat";
+  bodyFont?: "system" | "serif" | "rounded" | "mono" | "inter" | "dm-sans" | "manrope" | "montserrat" | "outfit" | "nunito" | "space-grotesk" | "oswald" | "playfair-display" | "lora" | "fraunces" | "caveat";
+};
+
+/** A decorative section cover. Choose an illustration or a photo asset. A saved crop belongs to the photo. */
+export type PageBlockCover = {
+  art?: "valley" | "grove" | "coast" | "arcade" | "bloom" | "prism" | "tide" | "flare" | "fold";
+  /** A UUID (an uploaded asset or an Inventory product). */
+  photo?: string;
+  crop?: {
+    /** 0–100. */
+    x: number;
+    /** 0–100. */
+    y: number;
+    /** 100–250. */
+    zoom: number;
+  };
+  height?: "short" | "medium" | "tall";
 };
 
 /** Search and sharing. */
@@ -44,6 +98,22 @@ export type HeaderBlockProps = {
   bio: string;
   avatar: string | null;
   cover?: string | null;
+  coverCrop?: {
+    /** 0–100. */
+    x: number;
+    /** 0–100. */
+    y: number;
+    /** 100–250. */
+    zoom: number;
+  };
+  coverGradient?: {
+    /** A hex color, #RRGGBB. */
+    from: string;
+    /** A hex color, #RRGGBB. */
+    to: string;
+    /** 0–360. */
+    angle?: number;
+  };
 };
 
 /** `type: 'links'` props. */
@@ -57,7 +127,7 @@ export type LinksBlockProps = {
     id?: string;
     /** 1–80 characters. */
     label: string;
-    /** An http(s) address. Up to 2048 characters. */
+    /** An https address, tel:+573001234567 (a Call button) or mailto:name@example.com (an Email button). */
     url: string;
     thumb?: string | null;
     featured?: boolean;
@@ -72,6 +142,31 @@ export type LinksBlockProps = {
     /** 1–40 characters. */
     code?: string;
   }[];
+};
+
+/** `type: 'banner'` props. */
+export type BannerBlockProps = {
+  image?: string | null;
+  gradient?: {
+    /** A hex color, #RRGGBB. */
+    from: string;
+    /** A hex color, #RRGGBB. */
+    to: string;
+    /** 0–360. */
+    angle?: number;
+  };
+  /** Up to 80 characters. */
+  title: string;
+  /** Up to 300 characters. */
+  text: string;
+  button?: {
+    /** 1–40 characters. */
+    label: string;
+    /** An https address, tel:+573001234567 (a Call button) or mailto:name@example.com (an Email button). */
+    url: string;
+  };
+  from?: string;
+  until?: string;
 };
 
 /** `type: 'text'` props. */
@@ -185,13 +280,14 @@ export type ContactBlockProps = {
   phone: "" | string;
   email: "" | string;
   url: "" | string;
+  showCard?: boolean;
   exchange?: boolean;
   /** Up to 200 characters. */
   address?: string;
   /** Up to 10. */
   socials?: {
     network: "instagram" | "tiktok" | "youtube" | "x" | "facebook" | "linkedin" | "whatsapp" | "telegram" | "spotify" | "github" | "twitch" | "pinterest" | "threads" | "snapchat" | "email" | "website";
-    url: string | string;
+    url: string;
   }[];
 };
 
@@ -281,7 +377,7 @@ export type SocialBlockProps = {
   /** Up to 16. */
   items: {
     network: "instagram" | "tiktok" | "youtube" | "x" | "facebook" | "linkedin" | "whatsapp" | "telegram" | "spotify" | "github" | "twitch" | "pinterest" | "threads" | "snapchat" | "email" | "website";
-    url: string | string;
+    url: string;
   }[];
 };
 
@@ -510,6 +606,7 @@ export type RatesBlockProps = {
 export type PageBlockType =
   | 'header'
   | 'links'
+  | 'banner'
   | 'text'
   | 'image'
   | 'menu'
@@ -538,6 +635,7 @@ export type PageBlockType =
 export interface PageBlockPropsMap {
   header: HeaderBlockProps;
   links: LinksBlockProps;
+  banner: BannerBlockProps;
   text: TextBlockProps;
   image: ImageBlockProps;
   menu: MenuBlockProps;

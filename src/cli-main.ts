@@ -13,7 +13,8 @@ import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { VERSION } from './base.ts';
+import { Writable } from 'node:stream';
+import { BASE_URLS, VERSION, baseUrlOf } from './base.ts';
 import { Zixip } from './client.ts';
 import {
   SignInError,
@@ -25,9 +26,12 @@ import {
 } from './cli-login.ts';
 import { EntitlementError, ZixipError } from './errors.ts';
 import type { FetchLike } from './http.ts';
-import { deployDir, findSiteDir } from './node.ts';
+import { deployDir, findSiteDir, inspectSiteFiles, nodeSha256, readSiteDir } from './node.ts';
+import { siteAccessProblem } from './site-access.ts';
 import type { Link } from './resources/links.ts';
-import type { Site, SiteDetail } from './resources/sites.ts';
+import type { OrderUpdate } from './resources/orders.ts';
+import type { MailFlowEvent } from './resources/mail.ts';
+import { type Site, type SiteDetail, prepareSiteFiles } from './resources/sites.ts';
 
 const HELP = `zixip ${VERSION}: your Zixip workspace from the terminal
 
@@ -41,9 +45,14 @@ Account:
   zixip whoami                      The key, the workspace, its plan and usage
 
 Sites:
+  zixip init <dir> [--private]      Writes a contact site or a private team tool to a new folder
+        [--name <name>] [--lang en|es]   Works offline. No login or API key needed.
   zixip deploy [dir] --site <slug>  Publishes a folder at https://<slug>.zixip.app
         [--name <name>] [--spa] [--private|--public] [--gtm <id>|off] [--note <text>]
-        [--skip-unsupported]
+        [--skip-unsupported] [--access lead:read,lead:write]
+  zixip deploy [dir] --dry-run      Checks files locally without signing in or uploading
+      For a team tool pass --private and --access with the permissions it uses. List them
+      with commas or repeat --access. Use Zixip.forSite() in the tool, never a key.
       The folder must hold index.html (else its dist, out or build folder is used). Creates
       the site if the workspace has none with that slug; only changed files are uploaded.
   zixip sites                       Lists the sites
@@ -68,12 +77,22 @@ Contacts:
   zixip contacts add --email <email> [--name <name>] [--phone <phone>] [--company <c>]
         [--tag <tag>]
 
+Owner-reviewed email:
+  zixip email-flows                 Lists rules and pending drafts
+  zixip email-flows draft <event> --subject <line> --body <text>
+        [--from <verified address>] [--rule-version <id>] [--draft-id <id>]
+      Events include form_received, deal_won, order_received and order updates.
+      Order updates use order_ plus confirmed, preparing, ready, shipped, delivered,
+      collected, cancelled, return, payment or refund. Only the owner can enable them.
+
 Inventory and orders:
   zixip products                    Lists products (SKU, name, price, stock)
   zixip products import <file.csv> [--dry-run] [--no-images]
   zixip products export [file.csv]
   zixip products stock <sku> <+n|-n|=n> [--note <text>]
-  zixip orders [--status new|confirmed|paid|cancelled]
+  zixip orders [--status new|confirmed|paid|cancelled] [--stage <stage>] [--attention <task>]
+  zixip orders get <id> --json
+  zixip orders update <id> <file.json>   One {version, change} entry. May notify the buyer.
   zixip orders confirm|paid|cancel|reopen <number>
 
 Webhooks:
@@ -190,7 +209,50 @@ interface Config {
   signIn?: SignInTokens;
 }
 
-const DEFAULT_BASE_URL = 'https://app.zixip.com/api';
+// Keep a saved credential on the API that issued it. A different target needs a separate login.
+function apiAddress(address: string) {
+  const url = URL.canParse(address) ? new URL(address) : null;
+  const local =
+    url &&
+    (url.hostname === 'localhost' ||
+      url.hostname.endsWith('.localhost') ||
+      url.hostname === '127.0.0.1' ||
+      url.hostname === '[::1]');
+  if (
+    !url ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !(url.protocol === 'https:' || (local && url.protocol === 'http:'))
+  ) {
+    throw new UsageError(
+      'Use an HTTPS API address without credentials, query or fragment. Local development also supports HTTP on localhost.',
+    );
+  }
+  return url.href.replace(/\/+$/, '');
+}
+
+function cliCredentials(args: Parsed, env: Context['env'], saved: Config = {}) {
+  const explicit = flag(args, 'api-key')?.trim();
+  if (explicit === '') throw new UsageError('--api-key needs a value');
+  const fromEnv = env.ZIXIP_API_KEY?.trim() || undefined;
+  const server = env.ZIXIP_BASE_URL?.trim() || undefined;
+  const account: Config = fromEnv ? { apiKey: fromEnv, ...(server && { baseUrl: server }) } : saved;
+  const target = flag(args, 'base-url') ?? server ?? (explicit ? undefined : account.baseUrl);
+  const baseUrl = target === undefined ? undefined : apiAddress(target);
+  if (
+    !explicit &&
+    baseUrl &&
+    (account.apiKey || account.signIn) &&
+    baseUrl !== apiAddress(baseUrlOf(account))
+  ) {
+    throw new UsageError(
+      'The credential belongs to a different API address. Use the original address or sign in there separately.',
+    );
+  }
+  return { apiKey: explicit ?? account.apiKey, baseUrl };
+}
 
 async function writeConfig(file: string, config: Config): Promise<void> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
@@ -208,7 +270,7 @@ function defaultConfigFile(env: Record<string, string | undefined>): string {
 async function readConfig(file: string): Promise<Config> {
   try {
     const data: unknown = JSON.parse(await readFile(file, 'utf8'));
-    return typeof data === 'object' && data !== null ? (data as Config) : {};
+    return typeof data === 'object' && data !== null ? data : {};
   } catch {
     return {};
   }
@@ -217,12 +279,13 @@ async function readConfig(file: string): Promise<Config> {
 /** Reads a line without echoing it (a key shouldn't stay on screen). */
 function promptHidden(question: string): Promise<string> {
   return new Promise((resolve) => {
-    const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-    // oxlint-disable-next-line no-underscore-dangle -- readline's hook for what it echoes
-    const muted = rl as unknown as { _writeToOutput: (s: string) => void };
+    const output = new Writable({
+      write(_chunk, _encoding, done) {
+        done();
+      },
+    });
+    const rl = createInterface({ input: process.stdin, output, terminal: true });
     process.stdout.write(question);
-    // oxlint-disable-next-line no-underscore-dangle -- see above
-    muted._writeToOutput = () => {};
     rl.question('', (answer) => {
       rl.close();
       process.stdout.write('\n');
@@ -258,12 +321,12 @@ function print(ctx: Context, data: unknown, human: () => void) {
 // ── Account ──────────────────────────────────────────────────────────────────────────────────────
 
 async function login(args: Parsed, ctx: Context) {
-  const baseUrl = flag(args, 'base-url') ?? ctx.env.ZIXIP_BASE_URL?.trim();
+  const { baseUrl, apiKey: provided } = cliCredentials(args, ctx.env);
   const withKey = flag(args, 'api-key') ?? (args.flags.has('key') ? '' : undefined);
   if (withKey === undefined) {
     // Through the browser, like Claude Code and Cursor: no key to make or paste.
     const signIn = await browserSignIn({
-      baseUrl: baseUrl ?? DEFAULT_BASE_URL,
+      baseUrl: baseUrl ?? BASE_URLS.zixip,
       fetch: ctx.fetch ?? ((input, init) => fetch(input, init)),
       openUrl: ctx.openUrl,
       out: ctx.json ? () => {} : ctx.out,
@@ -279,7 +342,7 @@ async function login(args: Parsed, ctx: Context) {
     });
     return;
   }
-  let apiKey = withKey || ctx.env.ZIXIP_API_KEY?.trim();
+  let apiKey = provided;
   if (!apiKey) apiKey = await ctx.prompt(`API key (${KEY_HINT}) `);
   if (!apiKey) throw new UsageError(`No key given. ${KEY_HINT}`);
   if (!/^(zx|ut)_(live|test)_/.test(apiKey)) {
@@ -302,7 +365,7 @@ async function logout(_args: Parsed, ctx: Context) {
   const saved = await readConfig(ctx.configFile);
   if (saved.signIn) {
     await revokeSignIn(
-      saved.baseUrl ?? DEFAULT_BASE_URL,
+      apiAddress(saved.baseUrl ?? BASE_URLS.zixip),
       ctx.fetch ?? ((input, init) => fetch(input, init)),
       saved.signIn.refresh,
     );
@@ -352,19 +415,81 @@ const STATE_NOTE: Partial<Record<Site['state'], string>> = {
     'This version is held for review (it has password or card fields, or a brand in its address). Visitors see it as paused until staff approve it.',
   blocked: 'This version was blocked. Publish another one.',
   archived: 'The site is archived.',
+  resting:
+    'The site used this month’s views on the Free plan, so visitors see a “back soon” page until the 1st. Upgrade to Starter to put it back now, with no limit on views.',
   preview:
-    "Your plan can't publish sites yet, so only you can see it, through a private preview link. Upgrade to Starter to put it live.",
+    "Your plan can't publish sites, so only you can see it, through a private preview link. Upgrade to put it live.",
 };
+
+/** Create only a new directory. Never replace or merge the user's files. */
+async function initStarter(args: Parsed, ctx: Context) {
+  const [, dir, extra] = args.positional;
+  if (!dir || extra !== undefined) throw new UsageError('Use zixip init <new-folder> [--private]');
+  const lang = flag(args, 'lang') ?? 'en';
+  if (lang !== 'en' && lang !== 'es') throw new UsageError('--lang takes en or es');
+  const kind = args.flags.has('private') ? 'tool' : 'site';
+  const { siteStarter } = await import('./starters.ts');
+  const { files, visibility, access } = siteStarter({ kind, name: flag(args, 'name'), lang });
+  try {
+    await mkdir(dir);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'EEXIST')
+      throw new UsageError('That folder already exists. Choose a new one to keep your files safe.');
+    throw error;
+  }
+  for (const { path, content } of files) await writeFile(join(dir, path), content, { flag: 'wx' });
+  print(ctx, { dir, files: files.map((f) => f.path), visibility, access }, () => {
+    const flags = access.length ? ` --private --access ${access.join(',')}` : '';
+    ctx.out(`Created a ${visibility} ${kind} in ${dir}. Nothing uploaded.\n`);
+    ctx.out(`From that folder, check your files with zixip deploy --dry-run${flags}\n`);
+    ctx.out(`To publish, run zixip login and then zixip deploy --site <slug>${flags}\n`);
+  });
+}
 
 async function deploy(args: Parsed, ctx: Context) {
   const site = flag(args, 'site');
-  if (!site) throw new UsageError('Pass --site <slug>');
+  const dry = args.flags.has('dry-run');
+  if (!site && !dry) throw new UsageError('Pass --site <slug>');
+  const access = [
+    ...new Set(
+      flag(args, 'access')
+        ?.split(',')
+        .map((p) => p.trim()),
+    ),
+  ];
+  if (access.length) {
+    if (!args.flags.has('private') || args.flags.has('public')) {
+      throw new UsageError('Use --private with --access and leave out --public');
+    }
+    const problem = siteAccessProblem(access);
+    if (problem) throw new UsageError(`--access: ${problem}`);
+  }
+  const skipUnsupported = args.flags.has('skip-unsupported');
   const name = flag(args, 'name');
   const note = flag(args, 'note');
   const gtm = flag(args, 'gtm');
-  const zixip = await ctx.client();
   const found = await findSiteDir(args.positional[1] ?? '.');
   const dir = found.dir;
+  if (dry || !site) {
+    const read = await readSiteDir(dir, { skipUnsupported });
+    await prepareSiteFiles(read.files, nodeSha256, access);
+    const warnings = inspectSiteFiles(read.files, { access: access.length > 0 });
+    const result = {
+      dir,
+      files: read.files.length,
+      bytes: read.bytes,
+      skipped: read.skipped,
+      access,
+      warnings,
+    };
+    print(ctx, result, () => {
+      ctx.out(`Checked ${result.files} files in ${dir}, ${kb(result.bytes)}. Nothing uploaded.\n`);
+      for (const path of read.skipped) ctx.out(`  skipped ${path}\n`);
+      for (const w of warnings) ctx.out(`  ${w.path}: ${w.message}\n`);
+    });
+    return;
+  }
+  const zixip = await ctx.client();
   if (!ctx.json) {
     if (found.detected) ctx.out(`Found the site in ${dir}\n`);
     ctx.out(`Deploying ${dir} to ${site}…\n`);
@@ -382,7 +507,8 @@ async function deploy(args: Parsed, ctx: Context) {
     ...(note ? { note } : {}),
     ...(args.flags.has('spa') ? { spa: true } : {}),
     ...(visibility ? { visibility } : {}),
-    skipUnsupported: args.flags.has('skip-unsupported'),
+    access,
+    skipUnsupported,
   });
   let live: SiteDetail = result.site;
   let gtmNote = '';
@@ -420,7 +546,7 @@ async function deploy(args: Parsed, ctx: Context) {
     const held = STATE_NOTE[live.state];
     if (held) ctx.out(`${held}\n`);
     if (result.preview) {
-      // A Free preview or a private site: its address alone shows a sign-in or "not available".
+      // A preview or a private site: its address alone shows a sign-in or "not available".
       ctx.out(
         live.visibility === 'private'
           ? `\nPrivate. Members open it at ${result.preview.url}\n`
@@ -428,7 +554,9 @@ async function deploy(args: Parsed, ctx: Context) {
       );
       ctx.out(`Address once it's live: ${result.url}\n`);
     } else {
-      ctx.out(`\nLive at ${result.url}\n`);
+      if (live.checking || version.waitsForCheck)
+        ctx.out(`\nSafety check pending. Once approved, open ${result.url}\n`);
+      else ctx.out(`\n${held ? 'Address' : 'Live at'} ${result.url}\n`);
       for (const domain of live.domains) {
         if (domain.status === 'active') ctx.out(`        ${domain.url}\n`);
       }
@@ -557,7 +685,7 @@ function urlTarget(url: string | undefined) {
 }
 
 const describeTarget = (target: Link['target']): string =>
-  !target ? '-' : 'url' in target ? String(target.url) : target.type;
+  !target ? '-' : 'url' in target ? target.url : target.type;
 
 async function links(args: Parsed, ctx: Context) {
   const zixip = await ctx.client();
@@ -698,6 +826,62 @@ async function contacts(args: Parsed, ctx: Context) {
   } else throw new UsageError(`Unknown: zixip contacts ${sub}. Run zixip --help`);
 }
 
+const events = [
+  'form_received',
+  'order_received',
+  'order_confirmed',
+  'order_preparing',
+  'order_ready',
+  'order_shipped',
+  'order_delivered',
+  'order_collected',
+  'order_cancelled',
+  'order_return',
+  'order_payment',
+  'order_refund',
+  'deal_won',
+] as const satisfies readonly MailFlowEvent[];
+const draftFlags = ['subject', 'body', 'from', 'rule-version', 'draft-id'];
+
+async function emailFlows(args: Parsed, ctx: Context) {
+  const [, sub = 'list', name, ...extra] = args.positional;
+  if (sub === 'list' && args.positional.length <= 2 && !draftFlags.some((k) => args.flags.has(k))) {
+    const setup = await (await ctx.client()).mail.flows.list();
+    print(ctx, setup, () => {
+      table(
+        ctx,
+        ['EVENT', 'STATE', 'RULE VERSION', 'DRAFT ID'],
+        events.map((event) => {
+          const rule = setup.flows.find((f) => f.event === event);
+          const draft = setup.drafts.find((d) => d.event === event);
+          return [event, rule?.enabled ? 'on' : 'off', rule?.version ?? '-', draft?.draftId ?? '-'];
+        }),
+      );
+      for (const draft of setup.drafts)
+        ctx.out(`Review ${draft.event} in Zixip at ${draft.reviewUrl}\n`);
+    });
+    return;
+  }
+  const event = events.find((value) => value === name);
+  const subject = flag(args, 'subject')?.trim();
+  const body = flag(args, 'body')?.trim();
+  if (sub !== 'draft' || !event || extra.length || !subject || !body || /[\r\n]/.test(subject)) {
+    throw new UsageError(
+      `Use zixip email-flows draft <${events.join('|')}> --subject <line> --body <text>`,
+    );
+  }
+  const version = flag(args, 'rule-version') ?? null;
+  const draftId = flag(args, 'draft-id') ?? null;
+  if ([version, draftId].some((value) => value !== null && !UUID.test(value)))
+    throw new UsageError('Use the IDs shown by zixip email-flows.');
+  const draft = await (
+    await ctx.client()
+  ).mail.flows.draft(event, { subject, body, from: flag(args, 'from') ?? null, version, draftId });
+  print(ctx, draft, () =>
+    ctx.out(`Draft saved. No email sent. The owner can review it at ${draft.reviewUrl}\n`),
+  );
+}
+
 // ── Webhooks ─────────────────────────────────────────────────────────────────────────────────────
 
 async function webhooks(args: Parsed, ctx: Context) {
@@ -822,16 +1006,66 @@ const isOrderMove = (sub: string): sub is keyof typeof ORDER_MOVES =>
 
 const ORDER_STATUSES = ['new', 'confirmed', 'paid', 'cancelled'] as const;
 
+function orderFilter<T extends string>(args: Parsed, name: string, values: readonly T[]) {
+  const value = flag(args, name);
+  const known = values.find((v) => v === value);
+  if (value !== undefined && !known)
+    throw new UsageError(`--${name} is one of ${values.join(', ')}`);
+  return known;
+}
+
+async function readUpdate(file: string): Promise<OrderUpdate> {
+  const raw = await readFile(file, 'utf8');
+  let input: unknown;
+  try {
+    input = JSON.parse(raw);
+  } catch {
+    throw new UsageError('Invalid JSON in the order update.');
+  }
+  if (
+    !input ||
+    typeof input !== 'object' ||
+    Object.keys(input).length !== 2 ||
+    !('version' in input) ||
+    typeof input.version !== 'number' ||
+    !Number.isSafeInteger(input.version) ||
+    input.version < 1 ||
+    !('change' in input) ||
+    !input.change ||
+    typeof input.change !== 'object' ||
+    !('action' in input.change) ||
+    typeof input.change.action !== 'string'
+  )
+    throw new UsageError('Expected {version, change: {action, ...}} from a current order.');
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the API validates each action before running the command
+  return input as OrderUpdate;
+}
+
 async function orders(args: Parsed, ctx: Context) {
   const zixip = await ctx.client();
   const sub = args.positional[1] ?? 'list';
   if (sub === 'list') {
-    const status = flag(args, 'status');
-    const known = ORDER_STATUSES.find((s) => s === status);
-    if (status !== undefined && !known) {
-      throw new UsageError(`--status is one of ${ORDER_STATUSES.join(', ')}`);
-    }
-    const page = await zixip.orders.list({ limit: 50, ...(known ? { status: known } : {}) });
+    const status = orderFilter(args, 'status', ORDER_STATUSES);
+    const stage = orderFilter(args, 'stage', [
+      'waiting',
+      'preparing',
+      'ready',
+      'shipped',
+      'delivered',
+      'collected',
+    ] as const);
+    const attention = orderFilter(args, 'attention', [
+      'balance_due',
+      'refund_due',
+      'requests',
+      'inspection',
+    ] as const);
+    const page = await zixip.orders.list({
+      limit: 50,
+      ...(status && { status }),
+      ...(stage && { stage }),
+      ...(attention && { attention }),
+    });
     print(ctx, page.data, () => {
       if (page.data.length === 0) {
         ctx.out('No orders yet. Add a shop block to your page to take orders.\n');
@@ -839,7 +1073,7 @@ async function orders(args: Parsed, ctx: Context) {
       }
       table(
         ctx,
-        ['#', 'DATE', 'CUSTOMER', 'ITEMS', 'TOTAL', 'STATUS'],
+        ['#', 'DATE', 'CUSTOMER', 'ITEMS', 'TOTAL', 'STATUS', 'STAGE', 'BALANCE'],
         page.data.map((o) => [
           String(o.number),
           o.createdAt.slice(0, 16).replace('T', ' '),
@@ -847,9 +1081,28 @@ async function orders(args: Parsed, ctx: Context) {
           cut(o.items.map((i) => `${i.qty}× ${i.name}`).join(', '), 40),
           o.totalText,
           o.status,
+          o.stage,
+          o.balance.state,
         ]),
       );
     });
+  } else if (sub === 'get' || sub === 'update') {
+    const [, , id, file, ...extra] = args.positional;
+    if (
+      !id ||
+      extra.length ||
+      Boolean(file) !== (sub === 'update') ||
+      ['status', 'attention', 'stage'].some((k) => args.flags.has(k))
+    )
+      throw new UsageError('Use zixip orders get <id> or zixip orders update <id> <file.json>');
+    const order = file
+      ? await zixip.orders.update(id, await readUpdate(file))
+      : await zixip.orders.get(id);
+    print(ctx, order, () =>
+      ctx.out(
+        `Order #${order.number} v${order.version} · ${order.status} · ${order.stage} · ${order.balance.state}\n`,
+      ),
+    );
   } else if (isOrderMove(sub)) {
     const n = args.positional[2];
     if (!n || !/^#?\d+$/.test(n)) throw new UsageError(`zixip orders ${sub} <number>`);
@@ -858,7 +1111,9 @@ async function orders(args: Parsed, ctx: Context) {
       (o) => o.number === number,
     );
     if (!found) throw new UsageError(`No order #${number}`);
-    const moved = await zixip.orders.setStatus(found.id, ORDER_MOVES[sub]);
+    const moved = await zixip.orders.setStatus(found.id, ORDER_MOVES[sub], {
+      version: found.version,
+    });
     print(ctx, moved, () => ctx.out(`Order #${moved.number}: ${moved.status}\n`));
   } else throw new UsageError(`Unknown: zixip orders ${sub}. Run zixip --help`);
 }
@@ -869,9 +1124,11 @@ const COMMANDS: Record<string, CommandSpec> = {
   login: { switches: ['key'], run: login },
   logout: { run: logout },
   whoami: { run: whoami },
+  init: { values: ['name', 'lang'], switches: ['private'], run: initStarter },
   deploy: {
-    values: ['site', 'name', 'note', 'gtm'],
-    switches: ['spa', 'private', 'public', 'skip-unsupported'],
+    values: ['site', 'name', 'note', 'gtm', 'access'],
+    repeat: ['access'],
+    switches: ['spa', 'private', 'public', 'skip-unsupported', 'dry-run'],
     run: deploy,
   },
   sites: { run: sites },
@@ -883,8 +1140,9 @@ const COMMANDS: Record<string, CommandSpec> = {
     repeat: ['tag'],
     run: contacts,
   },
+  'email-flows': { values: draftFlags, run: emailFlows },
   products: { values: ['note'], switches: ['dry-run', 'no-images'], run: products },
-  orders: { values: ['status'], run: orders },
+  orders: { values: ['status', 'stage', 'attention'], run: orders },
   webhooks: { run: webhooks },
 };
 
@@ -957,14 +1215,15 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
       openUrl: deps.openUrl ?? ((url) => void openInBrowser(url)),
       async client() {
         const saved = await readConfig(configFile);
-        const baseUrl = flag(args, 'base-url') ?? env.ZIXIP_BASE_URL?.trim() ?? saved.baseUrl;
-        let apiKey = flag(args, 'api-key') ?? env.ZIXIP_API_KEY?.trim() ?? saved.apiKey;
+        const credentials = cliCredentials(args, env, saved);
+        const { baseUrl } = credentials;
+        let { apiKey } = credentials;
         if (!apiKey && saved.signIn) {
           let signIn = saved.signIn;
           // A minute of margin: the access token mustn't run out halfway through a command.
           if (signIn.expiresAt - Date.now() < 60_000) {
             signIn = await refreshSignIn(
-              baseUrl ?? DEFAULT_BASE_URL,
+              baseUrl ?? BASE_URLS.zixip,
               deps.fetch ?? ((input, init) => fetch(input, init)),
               signIn.refresh,
             );
@@ -994,9 +1253,14 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
       if (error.requestId) err(`(request ${error.requestId})\n`);
       return 1;
     }
-    const nodeError = error as NodeJS.ErrnoException;
-    if (nodeError?.code === 'ENOENT' && nodeError.path) {
-      err(`No such file or folder: ${nodeError.path}\n`);
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'ENOENT' &&
+      'path' in error &&
+      typeof error.path === 'string'
+    ) {
+      err(`No such file or folder: ${error.path}\n`);
       return 2;
     }
     err(`${error instanceof Error ? error.message : String(error)}\n`);

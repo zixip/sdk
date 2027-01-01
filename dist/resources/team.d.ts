@@ -6,9 +6,9 @@
 import { type RequestOptions } from '../http.ts';
 import { APIResource } from '../resource.ts';
 import type { IsoDateTime } from '../types.ts';
-/** `sales`: contacts, deals, tasks, orders and the inbox, nothing else. */
-export type MemberRole = 'owner' | 'admin' | 'editor' | 'viewer' | 'sales';
-export type InviteRole = 'admin' | 'editor' | 'viewer' | 'sales';
+/** Sales members work with customers. Workers only see assigned records and private tools. */
+export type MemberRole = 'owner' | 'admin' | 'editor' | 'viewer' | 'sales' | 'worker';
+export type InviteRole = 'admin' | 'editor' | 'viewer' | 'sales' | 'worker';
 export interface TeamMember {
     userId: string;
     name: string | null;

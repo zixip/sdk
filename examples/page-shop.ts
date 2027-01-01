@@ -3,7 +3,7 @@
  * A shop on a page: Inventory as a small online shop whose orders arrive on WhatsApp. Prices,
  * pictures and sold-out stay live from Inventory; Zixip never takes the payment.
  *
- *   bun packages/sdk/examples/page-shop.ts <page id> +573001234567
+ *   bun examples/page-shop.ts <page id> +573001234567
  *
  * After publishing: `import { Zixip } from '@zixip/sdk'`.
  */

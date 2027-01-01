@@ -166,7 +166,12 @@ export class LimitReachedError extends ConflictError {
   }
 }
 
-/** 429: too many requests. The SDK already retried; `retryAfter` says how long to wait. */
+/**
+ * 429: too many requests. The SDK already retried; `retryAfter` says how long to wait. `code` is
+ * `rate_limited`, or `quota_exceeded` for a private site's monthly member API calls
+ * (`sites.api_calls_monthly`): `scope` is `'member'` when it is this member's share (half the
+ * workspace's, once others use private sites that month), else the workspace's.
+ */
 export class RateLimitError extends ZixipError {
   override name = 'RateLimitError';
   /** Seconds to wait before trying again (from the `retry-after` header), if known. */
@@ -174,6 +179,17 @@ export class RateLimitError extends ZixipError {
   constructor(init: ZixipErrorInit & { retryAfter?: number | undefined }) {
     super(init);
     this.retryAfter = init.retryAfter;
+  }
+
+  /** The month's member API calls are used up (`quota_exceeded`), not a per-minute limit. */
+  get quotaExceeded(): boolean {
+    return this.code === 'quota_exceeded';
+  }
+
+  /** Whose quota: `'member'` (this member's share) or `'workspace'`; undefined for rate limits. */
+  get scope(): 'member' | 'workspace' | undefined {
+    if (!this.quotaExceeded) return undefined;
+    return this.detail('scope') === 'member' ? 'member' : 'workspace';
   }
 }
 

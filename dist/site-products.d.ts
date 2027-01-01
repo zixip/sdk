@@ -23,47 +23,15 @@
  *     <template> …the same markup, without data-zixip-product… </template>
  *   </div>
  *
- *   <script src="/_zixip/sdk.js"></script>   (a Zixip-hosted site; elsewhere https://app.zixip.com/api/sdk.js)
+ *   <script src="/_zixip/sdk/core.js"></script>   (a Zixip-hosted site; elsewhere https://app.zixip.com/api/sdk/core.js)
  *   <script>Zixip.attachProducts()</script>
  *
  * Every filled element gets `data-zixip-available="true|false"` for CSS. Text written in the HTML
  * stays until the products arrive (and if they can't be read), so the page never shows empty.
  * Only browser APIs; does nothing outside a browser.
  */
-import type { Product } from './resources/products.ts';
-/**
- * A product as a site sees it: active products only, with `image` (its address) and no stock count
- * (only whether it's `available`).
- */
-export type SiteProduct = Pick<Product, 'id' | 'sku' | 'name' | 'description' | 'price' | 'currency' | 'priceText' | 'category' | 'tags' | 'url' | 'available' | 'attributes'> & {
-    image: string | null;
-    /** Sizes, colours… (absent: none): each has its own price and availability. */
-    variants?: SiteProductVariant[];
-};
-/** A product's variant on a site: ordered on its own (the cart module adds it by id). */
-export interface SiteProductVariant {
-    id: string;
-    name: string;
-    sku: string | null;
-    options: Record<string, string>;
-    price: number | null;
-    priceText: string;
-    available: boolean;
-}
-export interface SiteProductsParams {
-    category?: string;
-    /** Only products in stock. */
-    available?: boolean;
-    /** Any of these tags. */
-    tags?: string[];
-    /** Matches name, SKU and description. */
-    q?: string;
-    /** The site's origin; default the page's own. */
-    origin?: string;
-    fetch?: typeof fetch;
-}
-/** The path every Zixip-hosted site serves its workspace's products at. */
-export declare const SITE_PRODUCTS_PATH = "/_zixip/products";
+import { type SiteProduct, type SiteProductsParams } from './site-product-feed.ts';
+export { type SiteProduct, type SiteProductVariant, type SiteProductsParams, SITE_PRODUCTS_PATH, } from './site-product-feed.ts';
 /**
  * The workspace's active products, filtered here (the list is small: one request per page load,
  * cached by the browser briefly).

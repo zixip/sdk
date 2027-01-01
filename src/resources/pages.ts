@@ -48,6 +48,8 @@ export interface PageSummary {
   /** Form answers kept from this page. */
   responses: number;
   lastResponseAt: IsoDateTime | null;
+  /** On listed form pages, the published settings that determine whether answers are accepted. */
+  form?: Pick<FormBlockProps, 'open' | 'closesAt' | 'limit'>;
 }
 
 export interface PageDetail extends PageSummary {
@@ -93,6 +95,8 @@ export interface PageCreated {
   /** null while unpublished (`publish: false`). */
   versionNo: number | null;
   url: string;
+  /** The document's booking block opened bookings (see `PagePublished`). */
+  bookings?: 'started';
 }
 
 export interface PagePublishInput {
@@ -109,6 +113,20 @@ export interface PagePublishInput {
   baseVersion?: number | null;
 }
 
+/** What a publish or a restore answers. */
+export interface PagePublished {
+  id: string;
+  versionNo: number;
+  /**
+   * Only for a page with a booking block. `started`: the workspace had no booking services, so
+   * this publish added a first one (30 minutes, in the page's hours, each booking waiting for the
+   * team to confirm it). `closed`: the block was already live with nothing to book, and still is.
+   * A block that would newly go live with nothing to book is refused (`invalid_input`,
+   * `details.reason: 'nothing_to_book'`).
+   */
+  bookings?: 'started' | 'closed';
+}
+
 export interface PageVersion {
   versionNo: number;
   createdAt: IsoDateTime;
@@ -118,7 +136,14 @@ export interface PageVersion {
   current: boolean;
 }
 
+/**
+ * Where visitors came from. `qr`, `nfc`, `link`: through the workspace's own QR codes, NFC tags or
+ * short links. `direct`: no referrer (a typed address, a bookmark, a QR code made elsewhere).
+ */
 export type ViewSource =
+  | 'qr'
+  | 'nfc'
+  | 'link'
   | 'direct'
   | 'instagram'
   | 'tiktok'
@@ -303,8 +328,37 @@ export interface PageEdited {
   blockId?: string;
 }
 
-/** A theme change: only the fields given change; `icon: 'default'` puts Zixip's favicon back. */
-export type PageThemeChange = Partial<Omit<PageTheme, 'icon'>> & { icon?: PageIcon | 'default' };
+/**
+ * A theme change: only the fields given change. `brand` is the business's color (`#E8590C`) on
+ * buttons and accents, their text black or white by contrast; `'default'` goes back to the
+ * palette's. `icon: 'default'` puts Zixip's favicon back.
+ */
+type Clearable =
+  | 'icon'
+  | 'brand'
+  | 'buttonColor'
+  | 'background'
+  | 'headingFont'
+  | 'bodyFont'
+  | 'header'
+  | 'coverArt';
+
+/**
+ * `setTheme`'s input: only the fields given change, and `'default'` takes a setting away (the
+ * palette's colors and background, headings in the body font, the body in `font` or DM Sans, theme artwork and layout).
+ */
+export type PageThemeChange = Partial<Omit<PageTheme, Clearable>> & {
+  /** `#RRGGBB`, or `'default'`. */
+  brand?: string;
+  /** The link buttons' own `#RRGGBB` when they differ from `brand`, or `'default'`. */
+  buttonColor?: string;
+  background?: NonNullable<PageTheme['background']> | 'default';
+  headingFont?: NonNullable<PageTheme['headingFont']> | 'default';
+  bodyFont?: NonNullable<PageTheme['bodyFont']> | 'default';
+  header?: NonNullable<PageTheme['header']> | 'default';
+  coverArt?: NonNullable<PageTheme['coverArt']> | 'default';
+  icon?: PageIcon | 'default';
+};
 
 type FormField = FormBlockProps['fields'][number];
 type MenuSection = MenuBlockProps['sections'][number];
@@ -398,8 +452,8 @@ export class Pages extends APIResource {
     pageId: string,
     input: PagePublishInput,
     options?: RequestOptions,
-  ): Promise<{ id: string; versionNo: number }> {
-    const res = await this.send<{ page: { id: string; versionNo: number } }>(
+  ): Promise<PagePublished> {
+    const res = await this.send<{ page: PagePublished }>(
       'PUT',
       path`/pages/${pageId}`,
       { body: input },
@@ -446,9 +500,9 @@ export class Pages extends APIResource {
   }
 
   /**
-   * Changes how the page looks: palette, buttons, font, header layout and favicon. Only the fields
-   * given change.
-   * @example await zixip.pages.setTheme(pageId, { preset: 'night', icon: { type: 'emoji', emoji: '☕' } });
+   * Changes how the page looks: palette, brand color, buttons, font, header layout and favicon.
+   * Only the fields given change.
+   * @example await zixip.pages.setTheme(pageId, { preset: 'paper', brand: '#E8590C', icon: { type: 'emoji', emoji: '☕' } });
    */
   async setTheme(
     pageId: string,
@@ -456,15 +510,13 @@ export class Pages extends APIResource {
     options?: RequestOptions,
   ): Promise<PageEdited> {
     const page = await this.get(pageId, options);
-    const { icon, ...rest } = change;
-    const theme: PageTheme = {
-      ...page.doc.theme,
-      ...(Object.fromEntries(
-        Object.entries(rest).filter(([, v]) => v !== undefined),
-      ) as Partial<PageTheme>),
-    };
-    if (icon === 'default') delete theme.icon;
-    else if (icon) theme.icon = icon;
+    const theme: PageTheme = { ...page.doc.theme };
+    for (const [key, value] of Object.entries(change)) {
+      if (value === undefined) continue;
+      // No theme setting has a value called 'default', so it always means "take this away".
+      if (value === 'default') Reflect.deleteProperty(theme, key);
+      else Object.assign(theme, { [key]: value });
+    }
     return this.update(pageId, { title: page.title, doc: { ...page.doc, theme } }, options);
   }
 
@@ -488,14 +540,14 @@ export class Pages extends APIResource {
         `This page has ${ofType.length} ${type} blocks (${ofType.map((b) => b.id).join(', ')}): pass blockId`,
       );
     }
-    const props = completeProps(type, target?.props as Record<string, unknown> | undefined, {
+    const props = completeProps(type, target?.props, {
       ...given,
     });
     const id = target?.id ?? newBlockId(page.doc);
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the API checks the whole document
-    const block = { id, type, props } as PageBlock;
+    const block = { ...target, id, type, props } as PageBlock;
     const blocks = target
-      ? page.doc.blocks.map((b) => (b.id === id ? ({ ...b, props } as PageBlock) : b))
+      ? page.doc.blocks.map((b) => (b.id === id ? block : b))
       : [...page.doc.blocks, block];
     const published = await this.update(
       pageId,
@@ -545,8 +597,8 @@ export class Pages extends APIResource {
     pageId: string,
     versionNo: number,
     options?: RequestOptions,
-  ): Promise<{ id: string; versionNo: number }> {
-    const res = await this.send<{ page: { id: string; versionNo: number } }>(
+  ): Promise<PagePublished> {
+    const res = await this.send<{ page: PagePublished }>(
       'POST',
       path`/pages/${pageId}/versions/${versionNo}/restore`,
       {},

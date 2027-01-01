@@ -8,13 +8,13 @@ import type { IsoDateTime } from '../types.ts';
 export type PaidPlan = 'starter' | 'pro' | 'business';
 export type BillingPeriod = 'monthly' | 'yearly';
 /** The limits `usage` reports (what the workspace uses of its plan). */
-export type LimitKey = 'links.max' | 'qr.dynamic.max' | 'pages.max' | 'forms.max' | 'contacts.max' | 'products.max' | 'sites.max' | 'sites.storage_mb' | 'bookings.services.max' | 'bookings.monthly_max' | 'bookings.staff.max' | 'mail.monthly_max' | 'seats.max' | 'domains.custom.max' | 'visits.monthly' | (string & {});
+export type LimitKey = 'links.max' | 'qr.dynamic.max' | 'pages.max' | 'forms.max' | 'contacts.max' | 'customers.monthly_max' | 'products.max' | 'sites.max' | 'sites.storage_mb' | 'bookings.services.max' | 'bookings.monthly_max' | 'bookings.staff.max' | 'mail.monthly_max' | 'seats.max' | 'domains.custom.max' | 'visits.monthly' | (string & {});
 /**
  * What can be bought on top of a paid plan, monthly (packages/commands plans.ts `ADD_ONS`): more
- * links, names, emails, custom domains, websites, contacts, visits, seats, bookings, people to
+ * links, names, emails, custom domains, websites, contacts, active customers, visits, seats, bookings, people to
  * book with, form file storage. New ones may appear; read `addOns` for what each adds and costs.
  */
-export type AddOnName = 'links' | 'names' | 'emails' | 'domains' | 'sites' | 'contacts' | 'visits' | 'seats' | 'bookings' | 'bookingStaff' | 'fileStorage' | (string & {});
+export type AddOnName = 'links' | 'names' | 'emails' | 'domains' | 'sites' | 'contacts' | 'customerAccounts' | 'visits' | 'seats' | 'bookings' | 'bookingStaff' | 'fileStorage' | (string & {});
 /** Every plan, cheapest first. */
 export type PlanCode = 'free' | PaidPlan;
 /**
@@ -38,7 +38,7 @@ export interface BillingSummary {
     prices: Record<PlanCode, Record<BillingPeriod, number>>;
     /**
      * Each plan's limits and features as sold today (`links.max`, `sites.publish`, `mail.monthly_max`,
-     * `products.max`…). A limit of 1,000,000 is shown as "Unlimited".
+     * `products.max`…). Only forms and site views use 1,000,000 to indicate unlimited usage.
      */
     plans: Record<PlanCode, Record<string, unknown>>;
     /** Sold on top of a plan: each unit adds `size` (250 links, 1 name…) to `key` for `monthlyUsd`. */

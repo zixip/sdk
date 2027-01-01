@@ -21,8 +21,9 @@ const NEW_PROPS: Record<EditableBlock, Record<string, unknown>> = {
   },
 };
 
-const record = (v: unknown): Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+const record = (v: unknown): Record<string, unknown> => (isRecord(v) ? v : {});
 
 /** The edit's props over the block's (or a new block's), with empty defaults where lists need them. */
 export function completeProps(

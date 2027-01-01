@@ -1,5 +1,5 @@
 /**
- * The modules the browser core (`/_zixip/sdk.js`) can load, and how a page asks for them. The core
+ * The modules the browser core (`/_zixip/sdk/core.js`) can load, and how a page asks for them. The core
  * is tiny and knows only this table; each module is its own file, fetched the first time a page
  * uses it, and code shared between modules (the HTTP client, errors) is fetched once.
  *
@@ -67,10 +67,20 @@ export const BROWSER_MODULES = {
     sync: ['cartItems', 'clearCart', 'setCartQty'],
     auto: 'attachCart',
   },
+  /**
+   * A private site's records as the signed-in member (ADR-0027): `[data-zixip-list]` +
+   * `Zixip.attachData()`, text only. It loads the REST client when it reads.
+   */
+  data: {
+    preload: '[data-zixip-list]',
+    calls: ['attachData'],
+  },
   /** QR codes as SVG, drawn in the page: `await Zixip.use('qr')`, then `Zixip.qrSvg(…)`. */
   qr: {
     sync: ['qrSvg'],
   },
+  /** The shared member resources, with the same transport as the REST client. */
+  member: {},
   /** The whole REST API client: `new Zixip({ apiKey })` loads it on its first call. */
   client: {
     calls: ['verifyWebhook'],

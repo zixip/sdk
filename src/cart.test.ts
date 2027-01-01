@@ -104,7 +104,9 @@ describe('cart', () => {
   });
 
   test('quotes and checks out through the API, then empties', async () => {
+    clearCart();
     const options = { fetch: fakeFetch, apiUrl: API };
+    await addToCart(TEE, { ...options, variant: M, qty: 3 });
     expect((await cartQuote({ ...options, coupon: 'SPRING' })).total.text).toBe('$42');
     expect(sent.at(-1)).toEqual({
       url: `${API}/shop/site/quote`,

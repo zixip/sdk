@@ -13,7 +13,7 @@
  *   </article>
  *   <a href="/cart">Cart (<span data-zixip-cart-count>0</span>)</a>
  *   <div data-zixip-cart></div>                           <!-- the cart and its checkout -->
- *   <script src="/_zixip/sdk.js"></script>
+ *   <script src="/_zixip/sdk/core.js"></script>
  *
  * The core loads this module (`/_zixip/sdk/cart.js`) when the page has any of those elements and
  * sets them up by itself. In code: `Zixip.addToCart('TEE-1', { variant: 'M' })`,
@@ -22,8 +22,8 @@
  * renders plain HTML with `zx-cart-*` classes that take the site's font and colours.
  */
 import { siteMeta } from './base.ts';
-import { el } from './dom.ts';
-import { type SiteProduct, siteProducts } from './site-products.ts';
+import { controlStyles, el, formText, saveLabel, saveToAccount } from './dom.ts';
+import { type SiteProduct, readProductFeed } from './site-product-feed.ts';
 
 /** One line in the cart: what's kept in the browser. */
 export interface CartItem {
@@ -48,6 +48,7 @@ export interface CartSetup {
   delivery: { fee: number; feeText: string; currency: string; note: string } | null;
   pickup: { note: string } | null;
   coupons: boolean;
+  customerAccounts?: boolean;
   locale: 'en' | 'es';
 }
 
@@ -82,6 +83,8 @@ export type CartProblem =
   | 'payment';
 
 export interface CartCheckoutInput {
+  /** Set false for a guest who skips the optional save link. */
+  offerAccount?: boolean;
   name?: string;
   phone?: string;
   email?: string;
@@ -93,6 +96,14 @@ export interface CartCheckoutInput {
   pay?: boolean;
   /** Where the buyer comes back to (default this page). */
   returnUrl?: string;
+}
+
+export interface CartOrder {
+  number: number;
+  online: boolean;
+  url: string | null;
+  /** If present, offer a separate save link. Never store the invitation or append it to checkout. */
+  accountUrl?: string;
 }
 
 interface Options {
@@ -141,14 +152,14 @@ const items = () => (memory ??= load());
 
 let feed: Promise<SiteProduct[]> | null = null;
 const products = (options: Options = {}) =>
-  (feed ??= siteProducts(options.fetch ? { fetch: options.fetch } : {}).catch(() => {
+  (feed ??= readProductFeed({ fetch: options.fetch }).catch(() => {
     feed = null;
     return [];
   }));
 
 function apiOf(options: Options): string {
   const api = (options.apiUrl ?? siteMeta()?.apiUrl)?.replace(/\/+$/, '');
-  if (!api) throw new Error('cart: no API (a Zixip-hosted site has <meta name="zixip-api">)');
+  if (!api) throw new Error('cart: missing zixip-api');
   return api;
 }
 
@@ -218,13 +229,12 @@ async function call<T>(options: Options, path: string, body?: unknown): Promise<
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: 'omit',
   });
-  const data: unknown = await res.json().catch(() => ({}));
+  const data: T = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const reason =
-      typeof data === 'object' && data !== null && 'reason' in data ? String(data.reason) : 'error';
+    const reason = reasonOf(data);
     throw Object.assign(new Error(`cart: ${reason}`), { reason });
   }
-  return data as T;
+  return data;
 }
 
 /** The `reason` a failed call carries (see `call`). */
@@ -242,8 +252,8 @@ export async function cartQuote(
 ): Promise<CartQuote> {
   const res = await call<{ quote: CartQuote }>(input, '/shop/site/quote', {
     lines: items(),
-    ...(input.coupon ? { coupon: input.coupon } : {}),
-    ...(input.fulfilment ? { fulfilment: input.fulfilment } : {}),
+    coupon: input.coupon || undefined,
+    fulfilment: input.fulfilment,
   });
   return res.quote;
 }
@@ -255,23 +265,20 @@ export async function cartQuote(
  */
 export async function cartCheckout(
   input: CartCheckoutInput & Options & { navigate?: boolean } = {},
-): Promise<{ number: number; online: boolean; url: string | null }> {
-  const res = await call<{ order: { number: number; online: boolean; url: string | null } }>(
-    input,
-    '/shop/site/checkout',
-    {
-      lines: items(),
-      name: input.name ?? '',
-      phone: input.phone ?? '',
-      email: input.email ?? '',
-      note: input.note ?? '',
-      address: input.address ?? '',
-      ...(input.fulfilment ? { fulfilment: input.fulfilment } : {}),
-      coupon: input.coupon ?? '',
-      pay: input.pay === true,
-      returnUrl: input.returnUrl ?? location.href.split('#')[0],
-    },
-  );
+): Promise<CartOrder> {
+  const res = await call<{ order: CartOrder }>(input, '/shop/site/checkout', {
+    lines: items(),
+    name: input.name ?? '',
+    phone: input.phone ?? '',
+    email: input.email ?? '',
+    note: input.note ?? '',
+    address: input.address ?? '',
+    fulfilment: input.fulfilment,
+    coupon: input.coupon ?? '',
+    pay: input.pay === true,
+    offerAccount: input.offerAccount,
+    returnUrl: input.returnUrl ?? location.href.split('#')[0],
+  });
   clearCart();
   if (input.navigate !== false && res.order.url) location.assign(res.order.url);
   return res.order;
@@ -284,7 +291,6 @@ const WORDS = {
     empty: 'Your cart is empty.',
     less: 'One less',
     more: 'One more',
-    remove: 'Remove',
     subtotal: 'Subtotal',
     discount: 'Discount',
     delivery: 'Delivery',
@@ -294,7 +300,7 @@ const WORDS = {
     apply: 'Apply',
     name: 'Your name',
     phone: 'Your phone',
-    email: 'Your email',
+    email: 'Your email (optional)',
     address: 'Delivery address',
     note: 'Note for the seller (optional)',
     pay: 'Pay now',
@@ -308,7 +314,6 @@ const WORDS = {
     paid: (n: number) => `Thank you! Order #${n} is paid. The seller will be in touch.`,
     placed: (n: number) => `Thank you! Order #${n} is in.`,
     unpaid: 'Payment cancelled: nothing was charged.',
-    closed: 'This shop isn’t taking orders right now.',
     problem: {
       empty: 'Add at least one product.',
       stock: 'Something in your cart just sold out. Check the quantities.',
@@ -325,7 +330,6 @@ const WORDS = {
     empty: 'Tu carrito está vacío.',
     less: 'Quitar uno',
     more: 'Agregar uno',
-    remove: 'Quitar',
     subtotal: 'Subtotal',
     discount: 'Descuento',
     delivery: 'Envío',
@@ -335,7 +339,7 @@ const WORDS = {
     apply: 'Aplicar',
     name: 'Tu nombre',
     phone: 'Tu teléfono',
-    email: 'Tu correo',
+    email: 'Tu correo (opcional)',
     address: 'Dirección de entrega',
     note: 'Nota para el vendedor (opcional)',
     pay: 'Pagar ahora',
@@ -349,7 +353,6 @@ const WORDS = {
     paid: (n: number) => `¡Gracias! El pedido #${n} está pagado. El vendedor te contactará.`,
     placed: (n: number) => `¡Gracias! Recibimos el pedido #${n}.`,
     unpaid: 'Pago cancelado: no se cobró nada.',
-    closed: 'Esta tienda no está recibiendo pedidos ahora.',
     problem: {
       empty: 'Agrega al menos un producto.',
       stock: 'Algo de tu carrito se acaba de agotar. Revisa las cantidades.',
@@ -366,10 +369,24 @@ const WORDS = {
 
 const isProblem = (v: string): v is CartProblem => Object.hasOwn(WORDS.en.problem, v);
 
-const STYLE = `:where(.zx-cart){display:grid;gap:1rem;font:inherit;color:inherit}:where(.zx-cart ul){list-style:none;margin:0;padding:0;display:grid;gap:.5rem}:where(.zx-cart li){display:flex;align-items:center;justify-content:space-between;gap:.75rem}:where(.zx-cart-q){display:flex;align-items:center;gap:.25rem}:where(.zx-cart button){font:inherit;min-height:2.75rem;min-width:2.75rem;padding:.25rem .75rem;border:1px solid color-mix(in srgb,currentColor 30%,transparent);border-radius:.625rem;background:transparent;color:inherit;cursor:pointer}:where(.zx-cart .zx-cart-pay){background:var(--zixip-accent,currentColor);font-weight:600}:where(.zx-cart .zx-cart-pay>span){filter:invert(1)}:where(.zx-cart label){display:grid;gap:.25rem}:where(.zx-cart input,.zx-cart textarea){font:inherit;padding:.5rem .625rem;border:1px solid color-mix(in srgb,currentColor 40%,transparent);border-radius:.5rem;background:transparent;color:inherit}:where(.zx-cart dl){display:grid;grid-template-columns:1fr auto;gap:.25rem 1rem;margin:0}:where(.zx-cart dd){margin:0;text-align:right}:where(.zx-cart-msg){font-weight:600}:where(.zx-cart fieldset){display:grid;gap:.5rem;margin:0;padding:0;border:0}`;
+const STYLE =
+  controlStyles('.zx-cart') +
+  `
+:where(.zx-cart ul){list-style:none;margin:0;padding:0}
+:where(.zx-cart li,.zx-cart fieldset label,.zx-cart label:has([type=checkbox]),.zx-cart-q){display:flex;align-items:center;gap:.625rem}
+:where(.zx-cart li){flex-wrap:wrap;justify-content:space-between;padding:.75rem 0;border-bottom:1px solid var(--zx-line)}
+:where(.zx-cart li>span:first-child){flex:1 1 9rem;font-weight:600}
+:where(.zx-cart-q button){min-width:2.75rem;padding:.25rem}
+:where(.zx-cart fieldset){grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr))}
+:where(.zx-cart fieldset label){border:1px solid var(--zx-line);border-radius:.75rem;padding:.75rem;cursor:pointer}
+:where(.zx-cart dl,.zx-cart-code){display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.5rem 1rem;margin:0;align-items:end}
+:where(.zx-cart dl,.zx-cart-msg){font-variant-numeric:tabular-nums;background:var(--zx-tint);padding:1rem;border-radius:.875rem}
+:where(.zx-cart dd){margin:0;text-align:right}
+:where(.zx-cart dl :nth-last-child(-n+2)){font-weight:700}
+:where(.zx-cart-msg:empty){display:none}`.replaceAll('\n', '');
 
 /** The cart's lines with names and prices from the live feed. */
-async function lines(options: Options): Promise<CartLine[]> {
+async function lines(options: Options): Promise<Omit<CartLine, 'available'>[]> {
   const list = await products(options);
   return items().map((i) => {
     const product = list.find((p) => p.id === i.productId);
@@ -379,17 +396,15 @@ async function lines(options: Options): Promise<CartLine[]> {
       name: product?.name ?? '—',
       variant: variant?.name ?? null,
       priceText: variant?.priceText ?? product?.priceText ?? '',
-      available: !!product?.available && (variant ? variant.available : !product.variants?.length),
     };
   });
 }
 
 /** Draws one `[data-zixip-cart]` and keeps it current. */
 async function mount(root: HTMLElement, options: Options) {
-  const lang = (document.documentElement.lang || 'en').slice(0, 2) === 'es' ? 'es' : 'en';
+  const lang = document.documentElement.lang.startsWith('es') ? 'es' : 'en';
   const w = WORDS[lang];
   const setup = await cartSetup(options).catch(() => null);
-  const id = `zxc${Math.random().toString(36).slice(2, 8)}`;
   const params = new URLSearchParams(location.search);
   const outcome = params.get('order');
   const number = Number(params.get('n') ?? '');
@@ -408,48 +423,50 @@ async function mount(root: HTMLElement, options: Options) {
           ? w.unpaid
           : '';
 
+  // Reuse the fields when changing quantities, delivery and discounts. No customer data
+  // goes into cart storage and a slower, older quote can't replace a newer one.
+  const fields = new Map<string, HTMLLabelElement>();
+  let revision = 0;
   const draw = async () => {
+    const current = ++revision;
     const cart = await lines(options);
-    root.textContent = '';
+    if (current !== revision) return;
     const box = el('div', { class: 'zx-cart' });
-    root.append(box);
     if (message) box.append(el('p', { class: 'zx-cart-msg', role: 'status' }, message));
     if (!setup?.open) {
-      box.append(el('p', { class: 'zx-cart-msg' }, w.closed));
-      return;
+      box.append(el('p', { class: 'zx-cart-msg' }, w.problem.closed));
+      return root.replaceChildren(box);
     }
     if (cart.length === 0) {
+      fields.clear();
       box.append(el('p', {}, w.empty));
-      return;
+      return root.replaceChildren(box);
     }
     const list = el('ul');
-    for (const line of cart) {
+    const amounts = cart.map((line) => {
       const li = el('li');
       const name = el('span', {}, line.variant ? `${line.name} (${line.variant})` : line.name);
       const q = el('span', { class: 'zx-cart-q' });
-      const less = el(
-        'button',
-        { type: 'button', 'aria-label': `${w.less}: ${name.textContent}` },
-        '−',
-      );
-      const more = el(
-        'button',
-        { type: 'button', 'aria-label': `${w.more}: ${name.textContent}` },
-        '+',
-      );
-      less.addEventListener('click', () =>
-        setCartQty(line.productId, line.variantId, line.qty - 1),
-      );
-      more.addEventListener('click', () =>
-        setCartQty(line.productId, line.variantId, line.qty + 1),
-      );
-      q.append(less, el('span', {}, String(line.qty)), more);
-      li.append(name, q, el('span', {}, line.priceText));
+      const adjust = (by: number, label: string, icon: string) => {
+        const button = el(
+          'button',
+          { type: 'button', 'aria-label': label + ': ' + name.textContent },
+          icon,
+        );
+        button.addEventListener('click', () =>
+          setCartQty(line.productId, line.variantId, line.qty + by),
+        );
+        return button;
+      };
+      q.append(adjust(-1, w.less, '−'), el('span', {}, String(line.qty)), adjust(1, w.more, '+'));
+      const amount = el('span', {}, line.priceText);
+      li.append(name, q, amount);
       list.append(li);
-    }
+      return amount;
+    });
     box.append(list);
 
-    const form = el('form', { class: 'zx-cart-form', novalidate: '' });
+    const form = el('form', { class: 'zx-cart-form' });
     if (setup.delivery && setup.pickup) {
       const set = el('fieldset');
       for (const [value, label] of [
@@ -481,9 +498,17 @@ async function mount(root: HTMLElement, options: Options) {
     try {
       const quote = await cartQuote({
         ...options,
-        ...(coupon ? { coupon } : {}),
-        ...(fulfilment ? { fulfilment } : {}),
+        coupon,
+        fulfilment,
       });
+      if (current !== revision) return;
+      for (const line of quote.lines) {
+        const i = cart.findIndex(
+          (item) =>
+            item.productId === line.productId && (item.variantId ?? null) === line.variantId,
+        );
+        if (amounts[i]) amounts[i].textContent = line.totalText;
+      }
       const row = (label: string, value: string) =>
         totals.append(el('dt', {}, label), el('dd', {}, value));
       if (quote.discount.amount > 0 || quote.delivery.amount > 0)
@@ -493,6 +518,7 @@ async function mount(root: HTMLElement, options: Options) {
       if (quote.fulfilment === 'delivery') row(w.delivery, quote.delivery.text);
       row(w.total, quote.total.text);
     } catch (error) {
+      if (current !== revision) return;
       if (coupon) coupon = '';
       show(error);
     }
@@ -510,15 +536,20 @@ async function mount(root: HTMLElement, options: Options) {
         coupon = code.value.trim();
         void draw();
       });
-      l.append(el('span', {}, w.code), code, apply);
-      form.append(l);
+      l.append(el('span', {}, w.code), code);
+      const row = el('div', { class: 'zx-cart-code' });
+      row.append(l, apply);
+      form.append(row);
     }
     const field = (name: string, label: string, type = 'text', auto = name) => {
-      const l = el('label', { for: `${id}-${name}` });
+      const prior = fields.get(name);
+      if (prior) return form.append(prior);
+      const l = el('label');
+      fields.set(name, l);
       const input =
         name === 'note'
-          ? el('textarea', { id: `${id}-${name}`, name, rows: '2', maxlength: '500' })
-          : el('input', { id: `${id}-${name}`, name, type, autocomplete: auto, maxlength: '200' });
+          ? el('textarea', { name, rows: '2', maxlength: '500' })
+          : el('input', { name, type, autocomplete: auto, maxlength: '200' });
       l.append(el('span', {}, label), input);
       form.append(l);
     };
@@ -528,13 +559,19 @@ async function mount(root: HTMLElement, options: Options) {
       field('phone', w.phone, 'tel', 'tel');
       if (fulfilment === 'delivery') field('address', w.address, 'text', 'street-address');
     }
+    if (handover || setup.customerAccounts) field('email', w.email, 'email');
+    if (setup.customerAccounts) {
+      field('save', saveLabel(lang), 'checkbox', 'off');
+      const optIn = form.querySelector<HTMLInputElement>('[type=checkbox]')!;
+      form.addEventListener('change', () => {
+        form.querySelector<HTMLInputElement>('[type=email]')!.required = optIn.checked;
+      });
+    }
     field('note', w.note);
     form.append(problem);
     const buttons: HTMLButtonElement[] = [];
     if (setup.pay) {
-      const b = el('button', { type: 'submit', value: 'online', class: 'zx-cart-pay' });
-      b.append(el('span', {}, w.pay));
-      buttons.push(b);
+      buttons.push(el('button', { type: 'submit', value: 'online', class: 'zx-cart-pay' }, w.pay));
     }
     if (handover)
       buttons.push(el('button', { type: 'submit', value: 'handover' }, w.order[handover]));
@@ -542,31 +579,67 @@ async function mount(root: HTMLElement, options: Options) {
     if (setup.pay) form.append(el('small', {}, w.secure));
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      const submitter = 'submitter' in event ? event.submitter : null;
-      const data = new FormData(form);
-      const text = (k: string) => {
-        const value = data.get(k);
-        return typeof value === 'string' ? value : '';
-      };
+      const { submitter } = event;
+      const text = formText(form);
+      const offerAccount = !!text('save');
       for (const b of buttons) b.disabled = true;
       try {
-        await cartCheckout({
+        const {
+          accountUrl,
+          number: orderNo,
+          url,
+          online,
+        } = await cartCheckout({
           ...options,
+          navigate: false,
+          offerAccount,
           name: text('name'),
           phone: text('phone'),
+          email: text('email'),
           address: text('address'),
           note: text('note'),
-          ...(fulfilment ? { fulfilment } : {}),
-          ...(coupon ? { coupon } : {}),
+          fulfilment,
+          coupon,
           pay:
             (submitter instanceof HTMLButtonElement && submitter.value === 'online') || !handover,
         });
+        if (!url || !accountUrl || !offerAccount) {
+          if (url) location.assign(url);
+          return;
+        }
+        // The optional save link opens separately. Keep the payment or hand-off ready here.
+        revision++;
+        fields.clear();
+        const next = el(
+          'a',
+          { href: url },
+          online ? w.pay : lang === 'es' ? 'Continuar' : 'Continue',
+        );
+        const link = saveToAccount(accountUrl, lang);
+        box.replaceChildren(
+          el('strong', {}, (lang === 'es' ? 'Pedido #' : 'Order #') + orderNo),
+          link,
+          next,
+        );
+        root.replaceChildren(box);
+        link.focus();
       } catch (error) {
         show(error);
         for (const b of buttons) b.disabled = false;
       }
     });
     box.append(form);
+    const active = document.activeElement;
+    const restore =
+      active instanceof HTMLButtonElement && root.contains(active)
+        ? [...box.querySelectorAll<HTMLButtonElement>('button[type=button]')].find(
+            (b) => b.ariaLabel === active.ariaLabel && b.textContent === active.textContent,
+          )
+        : active instanceof HTMLInputElement && root.contains(active) && active.type === 'radio'
+          ? form.querySelector<HTMLInputElement>('[type=radio]:checked')
+          : null;
+    root.replaceChildren(box);
+    restore?.focus({ preventScroll: true });
     message = '';
   };
   document.addEventListener('zixip:cart', () => void draw());
@@ -617,9 +690,7 @@ export async function attachCart(options: Options = {}): Promise<void> {
       ?.querySelector<HTMLSelectElement>('select[data-zixip-variant]');
     void addToCart(button.getAttribute('data-zixip-add') ?? '', {
       ...options,
-      ...(button.getAttribute('data-variant') || select?.value
-        ? { variant: button.getAttribute('data-variant') || select?.value }
-        : {}),
+      variant: button.getAttribute('data-variant') || select?.value,
       qty: Number(button.getAttribute('data-qty') ?? '1') || 1,
     }).then((added) => button.setAttribute('data-zixip-added', String(added)));
   });

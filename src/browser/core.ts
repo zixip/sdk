@@ -1,6 +1,6 @@
 /**
- * The browser core: what `<script src="/_zixip/sdk.js">` (on a hosted site) or
- * `<script src="https://app.zixip.com/api/sdk.js">` (anywhere else) runs. It puts `window.Zixip` on
+ * The browser core: what `<script src="/_zixip/sdk/core.js">` (on a hosted site) or
+ * `<script src="https://app.zixip.com/api/sdk/core.js">` (anywhere else) runs. It puts `window.Zixip` on
  * the page and nothing else; every feature is a module (registry.ts) fetched the first time the
  * page uses it, from `sdk/` next to the script:
  *
@@ -13,24 +13,19 @@
  * Elements a module works on (`<form data-zixip-form>`, `data-zixip-product`) start fetching it as
  * soon as the core runs, so it's usually there by the time the page calls it.
  */
-import {
-  BASE_URLS,
-  type MetaDocument,
-  VERSION,
-  type ZixipOptions,
-  baseUrlOf,
-  siteMeta,
-} from '../base.ts';
+import { BASE_URLS, VERSION, type ZixipOptions, baseUrlOf, siteMeta } from '../base.ts';
+import { type ForSiteOptions, siteClientOptions } from '../site-options.ts';
 import { qrSvg } from '../qr.ts';
 import { BROWSER_MODULES, type BrowserModule, ERROR_NAMES } from './registry.ts';
 
 /** A hash of the modules' build, so a release never mixes with cached modules of another. */
 // oxlint-disable-next-line no-underscore-dangle -- a build-time constant (scripts/build-browser.ts)
 declare const __ZIXIP_MODULES_VERSION__: string;
+// oxlint-disable-next-line no-underscore-dangle -- old sdk.js also supports synchronous QR on first load
+declare const __ZIXIP_LEGACY_QR__: boolean;
 
 type Module = Record<string, unknown>;
 type Fn = (...args: unknown[]) => unknown;
-type Call = (...args: unknown[]) => Promise<unknown>;
 
 const MODULES: Record<string, BrowserModule> = BROWSER_MODULES;
 
@@ -53,7 +48,7 @@ const loading: Record<string, Promise<Module>> = {};
 /** `sdk/` next to this script; else the hosted site's own copy, else the API's. */
 function moduleBase(): string {
   const src = script && 'src' in script ? script.src : '';
-  if (src) return new URL('sdk/', src).href;
+  if (src) return new URL(__ZIXIP_LEGACY_QR__ ? 'sdk/' : '.', src).href;
   return siteMeta() ? `${location.origin}/_zixip/sdk/` : `${BASE_URLS.zixip}/sdk/`;
 }
 
@@ -65,6 +60,11 @@ function use(name: string | string[]): Promise<unknown> {
   return Array.isArray(name) ? Promise.all(name.map(load)) : load(name);
 }
 
+function load(
+  name: 'client' | 'member',
+): Promise<typeof import('./modules/client.ts') | typeof import('./modules/member.ts')>;
+function load(name: 'forms'): Promise<typeof import('./modules/forms.ts')>;
+function load(name: string): Promise<Module>;
 function load(name: string): Promise<Module> {
   if (!Object.hasOwn(MODULES, name)) {
     return Promise.reject(
@@ -75,8 +75,8 @@ function load(name: string): Promise<Module> {
     );
   }
   const url = `${moduleBase()}${name}.js?v=${__ZIXIP_MODULES_VERSION__}`;
-  return (loading[name] ??= (import(url) as Promise<Module>).then(
-    (m) => (loaded[name] = m),
+  return (loading[name] ??= import(url).then(
+    (m: Module) => (loaded[name] = m),
     (error: unknown) => {
       delete loading[name];
       throw error;
@@ -89,6 +89,16 @@ const notLoaded = (name: string, fn: string) =>
     'module_not_loaded',
     `Zixip.${fn}() needs the "${name}" module: await Zixip.use('${name}') first`,
   );
+
+function callable(target: unknown, key: string, args: unknown[]): unknown {
+  const method: unknown = Reflect.get(Object(target), key);
+  if (typeof method !== 'function') throw new TypeError(`Unknown method ${key}`);
+  return Reflect.apply(method, target, args);
+}
+
+function iterable(value: unknown): value is AsyncIterable<unknown> {
+  return value != null && Symbol.asyncIterator in Object(value);
+}
 
 /**
  * What a lazy call returns: awaitable like the real result, and `for await`-able when the real
@@ -105,12 +115,14 @@ function lazyResult(box: Promise<{ v: unknown }>): unknown {
         if (key === 'finally') return (f?: () => void) => value().finally(f);
         if (key === Symbol.asyncIterator) {
           return async function* () {
-            yield* (await box).v as AsyncIterable<unknown>;
+            const { v } = await box;
+            if (!iterable(v)) throw new TypeError('Result is not iterable');
+            yield* v;
           };
         }
         if (typeof key === 'symbol') return undefined;
         return (...args: unknown[]) =>
-          lazyResult(box.then(({ v }) => ({ v: ((v as Module)[key] as Fn).apply(v, args) })));
+          lazyResult(box.then(({ v }) => ({ v: callable(v, key, args) })));
       },
     },
   );
@@ -118,20 +130,30 @@ function lazyResult(box: Promise<{ v: unknown }>): unknown {
 
 /** A client whose methods load the `client` module on first use, then call the real one. */
 function lazyClient(options: ZixipOptions): object {
-  let real: Promise<Module> | undefined;
+  let real:
+    | Promise<{ instance: object; PermissionError: typeof import('../errors.ts').PermissionError }>
+    | undefined;
+  const member = Boolean(options.siteAccess?.length) && !options.apiKey;
   const client = () =>
-    (real ??= load('client').then(
-      (m) => new (m as { Zixip: new (o: ZixipOptions) => Module }).Zixip(options),
-    ));
+    (real ??= load(member ? 'member' : 'client').then((m) => ({
+      instance: new m.Zixip(options),
+      PermissionError: m.PermissionError,
+    })));
   const at = (path: string[]): unknown =>
     new Proxy(() => {}, {
       get: (_, key) => (typeof key === 'symbol' || key === 'then' ? undefined : at([...path, key])),
       apply: (_, __, args: unknown[]) =>
         lazyResult(
-          client().then((c) => {
-            let target: Module = c;
-            for (const key of path.slice(0, -1)) target = target[key] as Module;
-            return { v: (target[path.at(-1)!] as Fn).apply(target, args) };
+          client().then(({ instance: c, PermissionError }) => {
+            if (member && !Reflect.has(c, path[0]!)) {
+              throw new PermissionError({
+                code: 'not_available_on_sites',
+                message: 'Unavailable to private tools.',
+              });
+            }
+            let target: object = c;
+            for (const key of path.slice(0, -1)) target = Reflect.get(target, key);
+            return { v: callable(target, path.at(-1)!, args) };
           }),
         ),
     });
@@ -141,6 +163,11 @@ function lazyClient(options: ZixipOptions): object {
       get(_, key) {
         if (key === 'baseUrl') return baseUrlOf(options);
         if (key === 'withOrg') return (orgId: string) => lazyClient({ ...options, orgId });
+        // A private site's member client, never a key's: attachData refuses any other (the
+        // full client is never marked, so a page reads only through this one).
+        if (key === Symbol.for('zixip.siteMember')) {
+          return member;
+        }
         return typeof key === 'symbol' || key === 'then' ? undefined : at([key]);
       },
     },
@@ -152,7 +179,7 @@ function lazyClient(options: ZixipOptions): object {
 class Zixip {
   constructor(options: ZixipOptions = {}) {
     // oxlint-disable-next-line no-constructor-return -- the instance is a lazy stand-in
-    return lazyClient(options) as Zixip;
+    return lazyClient(options);
   }
 }
 
@@ -163,25 +190,22 @@ const statics: Record<string, unknown> = {
   use,
   createClient: (options?: ZixipOptions) => lazyClient(options ?? {}),
   /**
-   * A client for the hosted site this page is on, from its meta tags (no key). Throws elsewhere.
+   * A client for the hosted site this page is on, from its meta tags (no key). On a private site
+   * that declares access, it acts as the signed-in member (ADR-0027). Throws elsewhere.
    */
-  forSite(options: ZixipOptions & { document?: MetaDocument } = {}) {
-    const { document: metaDoc, ...rest } = options;
-    const meta = siteMeta(metaDoc);
-    if (!meta) {
-      throw new CoreError(
-        'not_a_site',
-        'Zixip.forSite() runs on a Zixip-hosted site (its pages carry <meta name="zixip-site"> and <meta name="zixip-api">)',
-      );
+  forSite(options: ForSiteOptions = {}) {
+    const config = siteClientOptions(options);
+    if (!config) {
+      throw new CoreError('not_a_site', 'Zixip.forSite() requires a Zixip-hosted site');
     }
-    return lazyClient({ ...rest, baseUrl: meta.apiUrl });
+    return lazyClient(config);
   },
   /** Attaches one form; returns a function that detaches it (works before the module arrives). */
-  attachForm(form: unknown, options?: unknown) {
+  attachForm(...args: Parameters<typeof import('./modules/forms.ts').attachForm>) {
     let detach: (() => void) | undefined;
     let off = false;
     void load('forms').then((m) => {
-      if (!off) detach = (m.attachForm as Fn)(form, options) as () => void;
+      if (!off) detach = m.attachForm(...args);
     });
     return () => {
       off = true;
@@ -192,22 +216,22 @@ const statics: Record<string, unknown> = {
 
 for (const [name, spec] of Object.entries(MODULES)) {
   for (const fn of spec.calls ?? []) {
-    statics[fn] = ((...args) => load(name).then((m) => (m[fn] as Fn)(...args))) as Call;
+    statics[fn] = (...args: unknown[]) => load(name).then((m) => callable(m, fn, args));
   }
   for (const fn of spec.sync ?? []) {
     statics[fn] = (...args: unknown[]) => {
       const m = loaded[name];
       if (!m) throw notLoaded(name, fn);
-      return (m[fn] as Fn)(...args);
+      return callable(m, fn, args);
     };
   }
 }
 
-// `Zixip.qrSvg(url)` stays sync in the core for now: the AI connector's deploy_site text tells AI
-// apps to call it directly, and that text is frozen until the app directories' reviews end
-// (~2026-12-22). Then the text says `await Zixip.use('qr')` and this line goes, so the core is
-// ~2 KB again.
-statics.qrSvg = qrSvg;
+// Existing sites using sdk.js may draw synchronously. Reuse that copy for use('qr') too.
+if (__ZIXIP_LEGACY_QR__) {
+  loaded.qr = { qrSvg };
+  loading.qr = Promise.resolve(loaded.qr);
+}
 
 /** Before a module defines the real class, `instanceof` still answers (for the core's errors). */
 const placeholders: Record<string, object> = {};
@@ -232,13 +256,13 @@ function preload() {
   for (const [name, spec] of Object.entries(MODULES)) {
     if (!spec.preload || loading[name] || !doc?.querySelector(spec.preload)) continue;
     void load(name).then(
-      (m) => spec.auto && (m[spec.auto] as Fn)(),
+      (m) => spec.auto && callable(m, spec.auto, []),
       () => {},
     );
   }
 }
 
-const host = globalThis as { Zixip?: { use?: unknown } | typeof global };
+const host: typeof globalThis & { Zixip?: { use?: unknown } | typeof global } = globalThis;
 // Included twice: the first copy stays (it holds what's loaded).
 if (!host.Zixip?.use) {
   host.Zixip = global;

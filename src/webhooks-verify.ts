@@ -191,6 +191,8 @@ export interface BookingEventData {
   page: { id: string; title: string | null; url: string } | null;
   cancelled_by: 'customer' | 'team' | null;
   cancel_reason: string;
+  /** The team marked it as fake: don't write to the customer, the address may be a stranger's. */
+  fake: boolean;
   created_at: IsoDateTime;
   contact: WebhookContact | null;
 }

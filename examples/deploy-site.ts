@@ -3,7 +3,7 @@
  * Publishes a folder as a website at https://{slug}.zixip.app (created if the workspace has no
  * site with that slug; only changed files are uploaded).
  *
- *   bun packages/sdk/examples/deploy-site.ts <folder> <slug>
+ *   bun examples/deploy-site.ts <folder> <slug>
  *
  * After publishing: `import { Zixip } from '@zixip/sdk'` and `import { deployDir } from '@zixip/sdk/node'`.
  */
@@ -16,5 +16,6 @@ const zixip = new Zixip({ apiKey: process.env.ZIXIP_API_KEY });
 const result = await deployDir(zixip, dir, { site, note: 'From the deploy example' });
 for (const warning of result.warnings) console.warn(`${warning.path}: ${warning.message}`);
 console.log(`Version ${result.deploy.versionNo}, ${result.uploaded} files uploaded.`);
-// A Free preview or a private site opens through its preview / sign-in link.
-console.log(result.preview ? `Preview: ${result.preview.url}` : `Live at ${result.url}`);
+if (result.site.checking) console.log('Waiting for the safety check.');
+else if (result.preview) console.log(`Preview or sign-in link: ${result.preview.url}`);
+else console.log(`${result.site.state}: ${result.url}`);

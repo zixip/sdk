@@ -67,6 +67,8 @@ export interface Booking {
     cancelledAt: IsoDateTime | null;
     cancelledBy: 'customer' | 'team' | null;
     cancelReason: string;
+    /** The team marked it as fake: cancelled, and not counted toward the plan's month. */
+    fake: boolean;
     createdAt: IsoDateTime;
     updatedAt: IsoDateTime;
 }
@@ -215,6 +217,11 @@ export declare class Bookings extends APIResource {
     cancel(bookingId: string, params?: {
         reason?: string;
     }, options?: RequestOptions): Promise<Booking>;
+    /**
+     * Marks a visitor's booking as fake, before it starts: it's cancelled, its time opens up and it
+     * stops counting toward the plan's month. Nobody is emailed.
+     */
+    markFake(bookingId: string, options?: RequestOptions): Promise<Booking>;
     /**
      * Open times for a service, from a day (the workspace's zone) for up to 31 days.
      * @example const { days } = await zixip.bookings.slots({ serviceId, from: '2026-12-10', days: 7 });

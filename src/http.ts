@@ -91,10 +91,6 @@ export interface HttpConfig {
   credentials: RequestInit['credentials'] | undefined;
 }
 
-const SAFE_METHODS: ReadonlySet<HttpMethod> = new Set(['GET', 'PUT', 'DELETE']);
-/** Writes the API makes idempotent with an `Idempotency-Key` (from an API key's requests). */
-const KEYED_METHODS: ReadonlySet<HttpMethod> = new Set(['POST', 'PATCH']);
-const RETRY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
 /** A `retry-after` longer than this isn't worth blocking on: the error is thrown instead. */
 const MAX_RETRY_AFTER_MS = 60_000;
 const BASE_DELAY_MS = 500;
@@ -189,7 +185,7 @@ export class HttpClient {
     // With an API key the API remembers every write by its key; with a session only some routes
     // do, and a key sent elsewhere would be ignored (so it mustn't make the request retryable).
     const honoured =
-      KEYED_METHODS.has(spec.method) &&
+      (spec.method === 'POST' || spec.method === 'PATCH') &&
       (spec.autoIdempotencyKey || this.config.apiKey !== undefined);
     const idempotencyKey = honoured ? (options.idempotencyKey ?? uuid()) : undefined;
     const url = `${this.config.baseUrl}${spec.path}${buildQuery(spec.query)}`;
@@ -200,7 +196,8 @@ export class HttpClient {
     // `request_in_progress` (the first try with this key is still running: the repeat waits for
     // its answer). Other failures may have happened after the change was made: only GET/PUT/DELETE,
     // or a write the API keeps by its idempotency key, are sent twice.
-    const replayable = SAFE_METHODS.has(spec.method) || idempotencyKey !== undefined;
+    const replayable =
+      ['GET', 'PUT', 'DELETE'].includes(spec.method) || idempotencyKey !== undefined;
 
     for (let retry = 0; ; retry++) {
       const attempt = await this.attempt(url, spec, headers, body, options);
@@ -264,7 +261,13 @@ export class HttpClient {
     const onAbort = () => controller.abort(abortReason(userSignal!));
     userSignal?.addEventListener('abort', onAbort, { once: true });
 
-    const init: RequestInit = { method: spec.method, headers, signal: controller.signal };
+    // An API redirect must never replay credentials or a request body to another service.
+    const init: RequestInit = {
+      method: spec.method,
+      headers,
+      signal: controller.signal,
+      redirect: 'manual',
+    };
     if (body !== undefined) init.body = body;
     // Cloudflare Workers reject `credentials`, so it's only set when asked for.
     if (this.config.credentials) init.credentials = this.config.credentials;
@@ -274,16 +277,19 @@ export class HttpClient {
       if (response.ok && spec.responseType === 'bytes') {
         return { kind: 'ok', value: new Uint8Array(await response.arrayBuffer()) };
       }
-      const text = await response.text();
-      if (response.ok) {
-        return { kind: 'ok', value: spec.responseType === 'text' ? text : parseBody(text) };
+      // Response.text() removes the UTF-8 marker that spreadsheets need in CSV files.
+      if (response.ok && spec.responseType === 'text') {
+        const decoder = new TextDecoder(undefined, { ignoreBOM: true });
+        return { kind: 'ok', value: decoder.decode(await response.arrayBuffer()) };
       }
-      const error = errorFromResponse(response.status, parseBody(text), response.headers);
+      const value = parseBody(await response.text());
+      if (response.ok) return { kind: 'ok', value };
+      const error = errorFromResponse(response.status, value, response.headers);
       const retryAfter = parseRetryAfter(response.headers.get('retry-after'));
       return {
         kind: 'error',
         error,
-        retryable: response.status === 429 || RETRY_STATUSES.has(response.status),
+        retryable: [502, 503, 504].includes(response.status),
         retryAfterMs: retryAfter === undefined ? undefined : retryAfter * 1000,
       };
     } catch (cause) {

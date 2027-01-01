@@ -176,6 +176,28 @@ describe('contacts.emails', () => {
 });
 
 describe('mail', () => {
+  test('prepare a review link with the current rule and draft revisions', async () => {
+    const params = { subject: 'Order received', body: 'Thank you!', version: 'v1', draftId: 'old' };
+    const draft = {
+      ...params,
+      event: 'order_received' as const,
+      from: null,
+      draftId: 'current',
+      reviewUrl: 'https://app.example/settings',
+    };
+    const m = mockFetch(
+      () => json({ flows: [], drafts: [] }),
+      () => json({ draft }),
+    );
+    const flows = client(m.fetch).mail.flows;
+    expect(await flows.list()).toEqual({ flows: [], drafts: [] });
+    expect(await flows.draft('order_received', params)).toEqual(draft);
+    expect(m.calls.map((c) => [c.method, c.url])).toEqual([
+      ['GET', BASE + '/mail/flow-drafts'],
+      ['PUT', BASE + '/mail/flow-drafts/order_received'],
+    ]);
+    expect(m.calls[1]?.body).toEqual(params);
+  });
   test('settings returns the whole response', async () => {
     const settings: MailSettings = {
       usage: { sentThisMonth: 3, monthlyMax: 500, domains: 0, domainsMax: 1 },

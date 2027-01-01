@@ -296,12 +296,20 @@ describe('errors', () => {
     const m = mockFetch(
       () => json({ error: 'entitlement_required', details: { entitlement: 'leads.enabled' } }, 403),
       () => json({ error: 'rate_limited' }, 429, { 'retry-after': '42' }),
+      () => json({ error: 'quota_exceeded', details: { scope: 'member', max: 5000 } }, 429),
+      () => json({ error: 'quota_exceeded', details: { max: 10000 } }, 429),
     );
     const zixip = client(m.fetch, { orgId: ORG, maxRetries: 0 });
     const a = (await zixip.tasks.list().catch((e: unknown) => e)) as EntitlementError;
     expect(a.entitlement).toBe('leads.enabled');
     const b = (await zixip.tasks.list().catch((e: unknown) => e)) as RateLimitError;
     expect(b.retryAfter).toBe(42);
+    expect([b.quotaExceeded, b.scope]).toEqual([false, undefined]);
+    const c = (await zixip.tasks.list().catch((e: unknown) => e)) as RateLimitError;
+    expect(c).toBeInstanceOf(RateLimitError);
+    expect([c.quotaExceeded, c.scope]).toEqual([true, 'member']);
+    const d = (await zixip.tasks.list().catch((e: unknown) => e)) as RateLimitError;
+    expect(d.scope).toBe('workspace');
   });
 
   test('a non-JSON error body becomes the message', async () => {
@@ -638,10 +646,54 @@ describe('lead capture (publishable keys)', () => {
 
 describe('plan, usage and QR files', () => {
   test('usage() reads the workspace plan and limits', async () => {
-    const m = mockFetch(() => json({ plan: { code: 'business', name: 'Business' }, usage: {} }));
+    const m = mockFetch(() =>
+      json({
+        plan: { code: 'business', name: 'Business' },
+        usage: {
+          active_customers_this_month: {
+            used: 20,
+            limit: 5_000,
+            remaining: 4_980,
+            resets_on: '2027-01-01',
+          },
+        },
+        add_ons: [
+          { name: 'customerAccounts', adds: 10_000, usd_per_month: 5, units: 0, buy_url: null },
+        ],
+      }),
+    );
     const usage = await client(m.fetch, { orgId: ORG }).usage();
     expect(usage.plan.name).toBe('Business');
+    expect(usage.usage.active_customers_this_month.remaining).toBe(4_980);
+    expect(usage.add_ons.find((item) => item.name === 'customerAccounts')?.adds).toBe(10_000);
     expect(m.calls[0]!.url).toBe(`https://app.zixip.com/api/orgs/${ORG}/usage`);
+  });
+
+  test('the link SVG uses the dashboard defaults and respects saved shapes and overrides', async () => {
+    const { DEFAULT_LINK_QR, qrSvg } = await import('./qr.ts');
+    const link = {
+      id: 'l1',
+      qr: true,
+      entryPoints: [{ kind: 'code', key: 'AB12CD', host: 'zixip.to', status: 'active' }],
+    };
+    const saved = {
+      ...DEFAULT_LINK_QR,
+      fg: '#01493A',
+      modules: 'dots',
+      finders: 'rounded',
+    } as const;
+    const m = mockFetch(
+      () => json({ link: { ...link, qrDesign: null } }),
+      () => json({ link: { ...link, qrDesign: saved } }),
+    );
+    const links = client(m.fetch, { orgId: ORG }).links;
+    const payload = 'HTTPS://ZIXIP.TO/Q/AB12CD';
+    expect(await links.qrSvg('l1')).toEqual(
+      qrSvg(payload, { modules: 'rounded', finders: 'square' }),
+    );
+    expect(await links.qrSvg('l1', { size: 640 })).toEqual(
+      qrSvg(payload, { modules: 'dots', finders: 'rounded', color: saved.fg, size: 640 }),
+    );
   });
 
   test('qrPngUrl is the public PNG address; qrPng downloads the bytes', async () => {

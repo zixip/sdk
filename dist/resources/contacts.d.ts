@@ -52,11 +52,13 @@ export interface ContactEvent {
     kind: ContactEventKind;
     /**
      * What happened. `note`: `{ body }`; `activity`: `{ type, body, outcome?, at }`; `task`:
-     * `{ action, taskId, title, dueAt? }`; `deal`: `{ action, dealId, title, stage?, from?, ... }`;
+     * `{ action, taskId, title, dueAt? }`; `deal`:
+     * `{ action, dealId, title, stage?, from?, ... }`;
      * `updated`: `{ fields }`; `email`: `{ emailId, direction, subject, snippet? }` when one is
      * sent or a reply arrives (`from` when someone other than the contact replied), or
      * `{ emailId, direction, action, subject }` when it bounced or was marked as spam (`action`:
-     * `bounced` or `complained`).
+     * `bounced` or `complained`). What a visitor sent (`form_submitted`, `exchanged`, `booking`,
+     * `order`) also has `submittedName`, the name they gave, when it isn't the contact's.
      */
     data: Record<string, unknown>;
     /** The teammate who did it (name or email); null for visitors and jobs. */
@@ -120,6 +122,7 @@ export interface ContactDetail extends Contact, ContactProfile {
     /** Open deals first, then won and lost. */
     deals: Deal[];
     /** Emails to and from the contact, newest first (up to 100). */
+    /** Empty on a private site (`Zixip.forSite()`): one-to-one email stays in the dashboard. */
     emails: EmailView[];
 }
 /** The filters shared by `list` and `stages`. */
@@ -134,6 +137,8 @@ export interface ContactFilter {
     sourceNot?: ContactSource;
     /** Newsletter consent: `subscribed`, `unsubscribed`, or `unknown` (never asked). */
     marketing?: MarketingStatus | 'unknown';
+    /** Only contacts with a saved email. This does not imply marketing consent. */
+    hasEmail?: boolean;
     /** Created at or after. */
     from?: DateInput;
     /** Created before (exclusive). */
@@ -211,7 +216,11 @@ export interface ContactImportResult {
         line: number;
         error: 'reachable' | 'email' | 'phone' | 'stage' | 'too_long' | 'limit';
     }[];
-    /** Values that weren't kept (the row was): the first 200, by line and column. */
+    /**
+     * Values that weren't kept (the row was): the first 200, by line and column. `newsletter`: with
+     * `subscribe`, the row matched a contact by phone that isn't clearly the same person (another email or name, or no name), so nobody was
+     * subscribed.
+     */
     dropped: {
         line: number;
         column: string;

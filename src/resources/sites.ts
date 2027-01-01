@@ -12,80 +12,19 @@
  * + `Zixip.attachForms()` sends leads to the CRM (the site's own origin is its credential), views
  * are counted at the edge, and `Zixip.qrSvg()` draws QR codes.
  */
-import { ValidationError } from '../errors.ts';
 import { type RequestOptions, ownBytes, path } from '../http.ts';
 import { APIResource } from '../resource.ts';
-import type { IsoDateTime } from '../types.ts';
+import type { IsoDateTime, Permission } from '../types.ts';
 
-/** What a site may hold. Checked by the API on every deploy; the SDK checks them first. */
-export const SITE_LIMITS = {
-  /** Files per version. */
-  files: 200,
-  /** Bytes per file (5 MB). */
-  fileBytes: 5 * 1024 * 1024,
-  /** Bytes per version (25 MB). */
-  versionBytes: 25 * 1024 * 1024,
-  /** Characters per path. */
-  pathLength: 200,
-} as const;
-
-/** File extensions a site may serve, with the content type each is served as. */
-export const SITE_FILE_TYPES: Readonly<Record<string, string>> = {
-  html: 'text/html; charset=utf-8',
-  htm: 'text/html; charset=utf-8',
-  css: 'text/css; charset=utf-8',
-  js: 'text/javascript; charset=utf-8',
-  mjs: 'text/javascript; charset=utf-8',
-  json: 'application/json; charset=utf-8',
-  map: 'application/json; charset=utf-8',
-  webmanifest: 'application/manifest+json; charset=utf-8',
-  txt: 'text/plain; charset=utf-8',
-  xml: 'application/xml; charset=utf-8',
-  svg: 'image/svg+xml',
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  avif: 'image/avif',
-  ico: 'image/x-icon',
-  woff: 'font/woff',
-  woff2: 'font/woff2',
-  ttf: 'font/ttf',
-  otf: 'font/otf',
-  pdf: 'application/pdf',
-  mp4: 'video/mp4',
-  webm: 'video/webm',
-  mp3: 'audio/mpeg',
-};
-
-const PATH_RE = /^(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_][A-Za-z0-9._-]*$/;
-
-/** Whether deploying these bytes at this path requires text content review. */
-export function siteTextPath(filePath: string): boolean {
-  const type = SITE_FILE_TYPES[filePath.split('.').at(-1)?.toLowerCase() ?? ''];
-  return !!type && (type.includes('charset=utf-8') || type === 'image/svg+xml');
-}
-
-/**
- * A file's path as the site serves it (`assets/app.js`; a leading `./` or `/` is dropped), or
- * null when the API would refuse it: `..`, hidden files, characters other than letters, digits,
- * `.`, `_`, `-`, or a type a site can't serve (see {@link SITE_FILE_TYPES}).
- */
-export function sitePath(raw: string): string | null {
-  const clean = raw.replaceAll('\\', '/').replace(/^\.?\//, '');
-  if (!clean || clean.length > SITE_LIMITS.pathLength || !PATH_RE.test(clean)) return null;
-  if (clean.split('/').some((part) => part === '..' || part.startsWith('.'))) return null;
-  const extension = clean.split('.').pop()?.toLowerCase() ?? '';
-  return SITE_FILE_TYPES[extension] ? clean : null;
-}
+import { sha256Hex } from '../site-rules.ts';
+export { sha256Hex, SITE_LIMITS, SITE_FILE_TYPES, sitePath, siteTextPath } from '../site-rules.ts';
 
 export interface SiteVersion {
   versionNo: number;
   fileCount: number;
   totalBytes: number;
   /**
-   * The content checks' verdict: `pending` (outbound links still being scanned, served),
+   * The content checks' verdict: `pending` (check `site.checking` before sharing),
    * `clean`, `flagged` (password or card fields, or a brand in the address: held until staff
    * review it) or `blocked`.
    */
@@ -95,15 +34,29 @@ export interface SiteVersion {
   /** Staff reviewed it (a reviewed flagged version is served). */
   reviewed: boolean;
   note: string;
+  /**
+   * What this version's code may do as the member who opens the private site (ADR-0027), e.g.
+   * `['lead:read']`; empty for most versions.
+   */
+  access: Permission[];
   createdAt: IsoDateTime;
 }
 
 /**
- * What visitors get now. `preview`: the workspace's plan can't publish sites yet (Free), so the
- * site is served only through a private preview link (`sites.preview()`); it goes live as soon as
- * the workspace upgrades.
+ * What visitors get now. `resting`: the site used this month's views on a plan that caps them
+ * (Free, `viewsMonthlyLimit`), so visitors see a "back soon" page until the 1st; an upgrade puts
+ * it back at once. `preview`: the workspace's plan can't publish sites, so the site is served only
+ * through a private preview link (`sites.preview()`); it goes live as soon as the workspace
+ * upgrades.
  */
-export type SiteState = 'live' | 'preview' | 'empty' | 'archived' | 'in_review' | 'blocked';
+export type SiteState =
+  | 'live'
+  | 'resting'
+  | 'preview'
+  | 'empty'
+  | 'archived'
+  | 'in_review'
+  | 'blocked';
 
 /**
  * Who can open a site: `public` (everyone) or `private` (only signed-in members of the
@@ -112,7 +65,7 @@ export type SiteState = 'live' | 'preview' | 'empty' | 'archived' | 'in_review' 
 export type SiteVisibility = 'public' | 'private';
 
 /**
- * An ordinary Free preview opens until `expiresAt`. For a workspace-private site, `url` is
+ * An ordinary preview opens until `expiresAt`. For a workspace-private site, `url` is
  * its sign-in address. Each visitor needs their own workspace membership.
  */
 export interface SitePreview {
@@ -137,15 +90,51 @@ export interface Site {
    * tags inside it (Google Analytics, Google Ads, Meta Pixel) can send data.
    */
   gtmId: string | null;
+  /**
+   * Whether the plan runs Tag Manager (paid plans; not Free). Without it, `gtmId` can't be set and
+   * one kept from a paid plan isn't loaded.
+   */
+  tagManager: boolean;
+  /** When the owner enables customer accounts, link to this URL. Never embed a sign-in form. */
+  customerAccountUrl?: string;
   state: SiteState;
+  /** True while the selected public version waits for a safety check. */
+  checking?: boolean;
   /** The version being served. */
   published: SiteVersion | null;
   /** Custom domains serving it (see `domains.setUse`). */
   domains: { id: string; hostname: string; status: string; url: string }[];
   /** Human views in the last 30 days. */
   views30d: number;
+  /** Human views this calendar month, in the workspace's timezone. */
+  viewsThisMonth: number;
+  /**
+   * Views a month the plan allows each site (Free: 1,000), or `null` for no limit. Past it the
+   * site rests (`state` `resting`) until the 1st.
+   */
+  viewsMonthlyLimit: number | null;
+  /**
+   * What the live version's code may do as the signed-in member who opens the site (a private
+   * site that declares `access`), or `null` when it declares nothing.
+   */
+  memberApi?: SiteMemberApi | null;
   createdAt: IsoDateTime;
   updatedAt: IsoDateTime;
+}
+
+/** A private site's member API (`Zixip.forSite()` as the member who opened it). */
+export interface SiteMemberApi {
+  /** What the live version declares (`access` on deploy). */
+  declared: Permission[];
+  /** What its code can do now: declared, held by whoever deployed and published it. */
+  granted: Permission[];
+  /**
+   * Why some or all of it is off (the deployer or publisher no longer holds it, or left), with
+   * their name; deploying or publishing it again restores it. Null when all of it is on.
+   */
+  off: { reason: 'deployer' | 'publisher'; name: string | null; missing: Permission[] } | null;
+  /** Who deployed the live version. */
+  deployedBy: { name: string | null } | null;
 }
 
 /** A site with its version history (newest first, up to 50) and the served version's files. */
@@ -158,7 +147,7 @@ export interface SiteList {
   sites: Site[];
   /** Sites the plan allows (`sites.max`). */
   max: number;
-  /** Sites go live; false (Free) keeps them as private previews until the workspace upgrades. */
+  /** Sites go live; false keeps them as private previews until the workspace upgrades. */
   canPublish: boolean;
   /** File storage the workspace uses (each distinct file once) and may use. */
   storage: { usedBytes: number; maxBytes: number };
@@ -166,6 +155,20 @@ export interface SiteList {
   address: { scheme: string; domain: string };
   /** The caller can deploy and change sites. */
   canWrite: boolean;
+  /** Scopes this caller can grant a private site. Null when the plan lacks member access. */
+  declarableAccess:
+    | (
+        | 'lead:read'
+        | 'lead:write'
+        | 'record:read'
+        | 'record:write'
+        | 'link:read'
+        | 'link:write'
+        | 'link:publish'
+        | 'page:read'
+        | 'page:publish'
+      )[]
+    | null;
 }
 
 export interface SiteCreateInput {
@@ -180,6 +183,8 @@ export interface SiteCreateInput {
 }
 
 export interface SiteUpdateInput {
+  /** Reject the change if someone has edited the site since you read it. */
+  expectedUpdatedAt?: IsoDateTime;
   name?: string;
   /** Moves the site to another address (the old one stops serving). */
   slug?: string;
@@ -197,6 +202,8 @@ export interface SiteUpdateInput {
 
 /** The version a deploy created. */
 export interface SiteDeploy {
+  /** True while a new public version must wait for the safety check. */
+  waitsForCheck?: boolean;
   /** The site id. */
   id: string;
   versionId: string;
@@ -206,6 +213,8 @@ export interface SiteDeploy {
   /** `pending`: live now while its links are scanned. `flagged`: held until staff review it. */
   safety: 'pending' | 'flagged';
   reasons: string[];
+  /** What the version's code may do as the member who opens the site. */
+  access?: Permission[];
 }
 
 export interface SiteStats {
@@ -213,8 +222,12 @@ export interface SiteStats {
   /** Every view (bots included) and human views. */
   views: number;
   humanViews: number;
+  /** Workspace calendar days, oldest first, including days with zero views. */
   daily: { day: string; views: number; humanViews: number }[];
-  /** Where human visitors came from (instagram, google, direct, qr, ...). */
+  /**
+   * Where human visitors came from: `qr`, `nfc`, `link` (the workspace's own QR codes, NFC tags and
+   * short links), `instagram`, `search`, `direct`… (`ViewSource`).
+   */
   sources: { source: string; views: number }[];
   countries: { country: string; views: number }[];
   paths: { path: string; views: number }[];
@@ -232,10 +245,18 @@ export type SiteFiles =
   | readonly { path: string; content: SiteFileContent }[];
 
 export interface SiteDeployOptions {
+  /** Reject a stale publish. sites.publish fills this from the selected site by default. */
+  expectedUpdatedAt?: IsoDateTime;
   /** Turn the single-page fallback on or off with this deploy. */
   spa?: boolean;
   /** What changed, for the version history (up to 200 characters). */
   note?: string;
+  /**
+   * Private sites only: what this version's code may do as the signed-in member who opens it
+   * (`['lead:read']`), with no key in the page. You need each permission yourself; each member
+   * agrees before it first runs as them. Such a version runs only scripts from its own files.
+   */
+  access?: Permission[];
   /** Parallel uploads (default 4). */
   concurrency?: number;
   /** Called after each file is uploaded. */
@@ -254,26 +275,28 @@ export interface SiteDeployResult {
   /** Files whose bytes were sent (the rest were already stored). */
   uploaded: number;
   /**
-   * A preview link on Free, or the member sign-in address of a private site.
+   * A preview link for a workspace without publishing, or the member sign-in address of a private site.
    */
   preview?: SitePreview;
 }
 
 export interface SitePublishInput extends SiteDeployOptions {
+  /** Refuse to replace an existing site matched by slug or name. */
+  createOnly?: boolean;
   /** The site's name; also how an existing site is found when `slug` is omitted. */
   name: string;
   /** The subdomain. Finds the workspace's site with it, or creates one. */
   slug?: string;
   files: SiteFiles;
   /**
-   * Who can open it. Omitted: a new site is public and an existing one keeps its setting. Set
-   * before the files go up, so a site turning private never serves them to everyone.
+   * Who can open it. Omitted: a new site is public and an existing one keeps its setting. Making
+   * a site public with a new version never publishes the previous private files.
    */
   visibility?: SiteVisibility;
 }
 
 export interface SitePublishResult extends SiteDeployResult {
-  /** Its address (on Free, or when private, open it with `preview.url`). */
+  /** Its address. For a private site or preview, use `preview.url`. */
   url: string;
   /** The site was created by this call. */
   created: boolean;
@@ -286,114 +309,27 @@ export interface PreparedFile {
   sha256: string;
 }
 
-const encoder = new TextEncoder();
-
-async function toBytes(content: SiteFileContent): Promise<Uint8Array<ArrayBuffer>> {
-  if (typeof content === 'string') return encoder.encode(content);
-  if (content instanceof ArrayBuffer) return new Uint8Array(content);
-  if (ArrayBuffer.isView(content)) return ownBytes(content);
-  if (typeof Blob !== 'undefined' && content instanceof Blob) {
-    return new Uint8Array(await content.arrayBuffer());
-  }
-  throw new TypeError('A site file is a string, bytes or a Blob');
-}
-
-/** SHA-256 of `bytes` as hex, with WebCrypto. */
-export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const subtle = (globalThis as { crypto?: Crypto }).crypto?.subtle;
-  if (!subtle) {
-    throw new TypeError(
-      'crypto.subtle is unavailable here: pass `hash`, or use deployDir from @zixip/sdk/node',
-    );
-  }
-  const digest = await subtle.digest('SHA-256', ownBytes(bytes));
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-const invalid = (message: string, details?: unknown) =>
-  new ValidationError({ code: 'invalid_input', message, details });
-
-/**
- * Normalizes and checks a site's files against {@link SITE_LIMITS} before anything is sent.
- * Throws a `ValidationError` naming the offending paths.
- */
-const isFileList = (
-  files: SiteFiles,
-): files is readonly { path: string; content: SiteFileContent }[] => Array.isArray(files);
-
+/** File checks and conversions load only when publishing, never when opening a team tool. */
 export async function prepareSiteFiles(
   files: SiteFiles,
   hash: (bytes: Uint8Array) => Promise<string> = sha256Hex,
+  access?: readonly string[],
 ): Promise<PreparedFile[]> {
-  const entries = isFileList(files)
-    ? files
-    : Object.entries(files).map(([p, content]) => ({
-        path: p,
-        content,
-      }));
-  if (entries.length === 0) throw invalid('A site needs at least an index.html');
-  if (entries.length > SITE_LIMITS.files) {
-    throw invalid(`A site can have at most ${SITE_LIMITS.files} files (got ${entries.length})`, {
-      files: entries.length,
-      max: SITE_LIMITS.files,
-    });
-  }
-  const badPaths = entries.filter((e) => !sitePath(e.path)).map((e) => e.path);
-  if (badPaths.length > 0) {
-    throw invalid(
-      `Unsupported file paths or types: ${badPaths.slice(0, 10).join(', ')}${badPaths.length > 10 ? ', …' : ''}. Paths are relative, without hidden parts or "..", and the type must be one of: ${Object.keys(SITE_FILE_TYPES).join(', ')}`,
-      { paths: badPaths },
-    );
-  }
-  const seen = new Set<string>();
-  const prepared: PreparedFile[] = [];
-  let total = 0;
-  for (const entry of entries) {
-    const clean = sitePath(entry.path)!;
-    if (seen.has(clean)) throw invalid(`Duplicate path: ${clean}`, { path: clean });
-    seen.add(clean);
-    const bytes = await toBytes(entry.content);
-    if (bytes.byteLength > SITE_LIMITS.fileBytes) {
-      throw invalid(`${clean} is ${mb(bytes.byteLength)}; a file can be at most 5 MB`, {
-        path: clean,
-        bytes: bytes.byteLength,
-        max: SITE_LIMITS.fileBytes,
-      });
-    }
-    total += bytes.byteLength;
-    prepared.push({ path: clean, bytes, sha256: '' });
-  }
-  if (total > SITE_LIMITS.versionBytes) {
-    throw invalid(`The site is ${mb(total)}; a version can hold at most 25 MB`, {
-      bytes: total,
-      max: SITE_LIMITS.versionBytes,
-    });
-  }
-  if (!seen.has('index.html')) throw invalid('A site needs an index.html at its root');
-  await Promise.all(
-    prepared.map(async (file) => {
-      file.sha256 = await hash(file.bytes);
-    }),
-  );
-  return prepared;
-}
-
-const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-
-/** Runs `work` over `items`, `limit` at a time. */
-async function eachLimit<T>(items: readonly T[], limit: number, work: (item: T) => Promise<void>) {
-  let next = 0;
-  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
-    while (next < items.length) {
-      const item = items[next++]!;
-      await work(item);
-    }
-  });
-  await Promise.all(workers);
+  const { prepare } = await import('../site-files.ts');
+  return prepare(files, hash, access);
 }
 
 /** `zixip.sites`. */
 export class Sites extends APIResource {
+  /** Publish a new contact site or private tool. Never replaces an existing site. */
+  async start(
+    input: import('../starters.ts').StarterOptions & { name: string; slug?: string },
+    options?: RequestOptions,
+  ) {
+    const { siteStarter } = await import('../starters.ts');
+    return this.publish({ name: input.name, slug: input.slug, ...siteStarter(input) }, options);
+  }
+
   /** Every site of the workspace (archived ones included), the plan's limit and storage. */
   list(options?: RequestOptions): Promise<SiteList> {
     return this.getJson<SiteList>('/sites', undefined, options);
@@ -487,7 +423,7 @@ export class Sites extends APIResource {
   }
 
   /**
-   * An hour-long link for an ordinary Free preview, or a member sign-in address for a private site.
+   * An hour-long link for an ordinary preview, or a member sign-in address for a private site.
    * @example const { url } = await zixip.sites.preview(siteId);
    */
   async preview(
@@ -571,7 +507,7 @@ export class Sites extends APIResource {
     options: SiteDeployOptions = {},
     requestOptions?: RequestOptions,
   ): Promise<SiteDeployResult> {
-    const prepared = await prepareSiteFiles(files, options.hash);
+    const prepared = await prepareSiteFiles(files, options.hash, options.access);
     return this.#deployPrepared(siteId, prepared, options, requestOptions);
   }
 
@@ -580,49 +516,21 @@ export class Sites extends APIResource {
     prepared: readonly PreparedFile[],
     options: SiteDeployOptions,
     requestOptions: RequestOptions | undefined,
+    review?: Pick<Site, 'visibility'> & { expectedUpdatedAt: string },
   ): Promise<SiteDeployResult> {
-    const bySha = new Map<string, PreparedFile>();
-    for (const file of prepared) {
-      const existing = bySha.get(file.sha256);
-      if (!existing || (siteTextPath(file.path) && !siteTextPath(existing.path))) {
-        bySha.set(file.sha256, file);
-      }
-    }
-    let uploaded = 0;
-    const upload = async (hashes: readonly string[]) => {
-      const queue = hashes.flatMap((h) => {
-        const file = bySha.get(h);
-        return file ? [file] : [];
-      });
-      await eachLimit(queue, options.concurrency ?? 4, async (file) => {
-        await this.uploadFile(file, siteId, requestOptions);
-        uploaded++;
-        options.onUpload?.({ path: file.path, sha256: file.sha256, bytes: file.bytes.byteLength });
-      });
-    };
-    await upload(await this.missingFiles([...bySha.keys()], requestOptions));
-
-    const body = {
-      files: prepared.map((f) => ({ path: f.path, sha256: f.sha256 })),
-      ...(options.spa === undefined ? {} : { spa: options.spa }),
-      ...(options.note ? { note: options.note } : {}),
-    };
-    const deploy = () =>
-      this.send<{ deploy: SiteDeploy; site: SiteDetail }>(
-        'POST',
-        path`/sites/${siteId}/deploy`,
-        { body },
-        requestOptions,
-      );
-    try {
-      return { ...(await deploy()), uploaded };
-    } catch (error) {
-      // A file vanished between the check and the deploy: upload what's missing, try once more.
-      const missing = missingOf(error);
-      if (!missing) throw error;
-      await upload(missing);
-      return { ...(await deploy()), uploaded };
-    }
+    const { publishPrepared } = await import('../site-files.ts');
+    return publishPrepared(prepared, {
+      ...options,
+      check: (hashes) => this.missingFiles(hashes, requestOptions),
+      upload: (file) => this.uploadFile(file, siteId, requestOptions),
+      publish: (body) =>
+        this.send<{ deploy: SiteDeploy; site: SiteDetail }>(
+          'POST',
+          path`/sites/${siteId}/deploy`,
+          { body: review ? { ...body, ...review } : body },
+          requestOptions,
+        ),
+    });
   }
 
   /**
@@ -636,43 +544,13 @@ export class Sites extends APIResource {
    * });
    */
   async publish(input: SitePublishInput, options?: RequestOptions): Promise<SitePublishResult> {
-    const { name, slug, files, visibility, ...deployOptions } = input;
-    // Check the files before creating anything.
-    const prepared = await prepareSiteFiles(files, deployOptions.hash);
-    const { sites } = await this.list(options);
-    const wanted = slug?.trim().toLowerCase();
-    let site: Site | undefined = wanted
-      ? sites.find((s) => s.slug === wanted)
-      : sites.find((s) => s.name === name.trim());
-    let created = false;
-    if (!site) {
-      site = await this.create(
-        {
-          name,
-          ...(wanted ? { slug: wanted } : {}),
-          ...(deployOptions.spa === undefined ? {} : { spa: deployOptions.spa }),
-          ...(visibility ? { visibility } : {}),
-        },
-        options,
-      );
-      created = true;
-    } else {
-      if (site.status === 'archived') site = await this.restore(site.id, options);
-      if (visibility && site.visibility !== visibility) {
-        site = await this.update(site.id, { visibility }, options);
-      }
-    }
-    const result = await this.#deployPrepared(site.id, prepared, deployOptions, options);
+    const { preparePublish } = await import('../site-files.ts');
+    const { site, created, prepared, deployOptions } = await preparePublish(this, input, options);
+    const result = await this.#deployPrepared(site.id, prepared, deployOptions, options, {
+      expectedUpdatedAt: site.updatedAt,
+      visibility: input.visibility ?? site.visibility,
+    });
+    if (site.status === 'archived') result.site = await this.restore(site.id, options);
     return { ...result, url: result.site.url, created };
   }
-}
-
-/** The hashes a deploy refused as not uploaded (`details.missing`), if that's why it failed. */
-function missingOf(error: unknown): string[] | null {
-  if (!(error instanceof ValidationError)) return null;
-  const given = error.detail('missing');
-  const missing = Array.isArray(given)
-    ? given.filter((h): h is string => typeof h === 'string')
-    : [];
-  return missing.length > 0 ? missing : null;
 }

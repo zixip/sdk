@@ -2,7 +2,7 @@
 /**
  * The workspace's plan and how much of each limit is used (what the MCP's whoami reports).
  *
- *   bun packages/sdk/examples/usage.ts
+ *   bun examples/usage.ts
  *
  * After publishing: `import { EntitlementError, Zixip } from '@zixip/sdk'`.
  */

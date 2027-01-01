@@ -4,6 +4,7 @@
  * with `lead:write` can call it too. The person lands in Contacts (matched by email, then phone),
  * with their message and answers on the timeline, and a follow-up for whoever made the key.
  */
+import { captureLead } from '../capture.ts';
 import type { RequestOptions } from '../http.ts';
 import { APIResource } from '../resource.ts';
 import type { ContactProfile, Lead } from './contacts.ts';
@@ -108,24 +109,7 @@ export class Leads extends APIResource {
    * const zixip = new Zixip({ apiKey: 'zx_pub_…' });
    * await zixip.leads.capture({ name: 'Ana', email: 'ana@example.com', message: 'Hi!' });
    */
-  async capture(input: CaptureInput, options?: RequestOptions): Promise<CaptureResult> {
-    const { files = [], ...rest } = input;
-    // With files: multipart, the rest as JSON in `payload` and one `file:{label}` part per file.
-    let send: { body: CaptureInput } | { rawBody: FormData } = { body: rest };
-    if (files.length > 0) {
-      const form = new FormData();
-      form.set('payload', JSON.stringify(rest));
-      for (const f of files) {
-        const name =
-          f.name ?? ('name' in f.file && typeof f.file.name === 'string' ? f.file.name : 'file');
-        form.append(`file:${f.label}`, f.file, name);
-      }
-      send = { rawBody: form };
-    }
-    const res = await this.core.http.request<{ capture: CaptureResult }>(
-      { method: 'POST', path: '/capture', ...send },
-      options,
-    );
-    return res.capture;
+  capture(input: CaptureInput, options?: RequestOptions): Promise<CaptureResult> {
+    return captureLead(this.core.http, input, options);
   }
 }

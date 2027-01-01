@@ -43,17 +43,29 @@ export interface EmailView {
   body: string;
   /** The newsletter this was one copy of (`zixip.broadcasts`); null for one-to-one email. */
   broadcastId: string | null;
+  /** Present for an automatic acknowledgment approved in the workspace's email settings. */
+  flowEvent?: MailFlowEvent;
   /** The email this one answers. */
   inReplyToId: string | null;
   /** The teammate who sent it (outgoing mail sent by a person); null otherwise. */
   sentBy: { id: string; name: string | null; email: string } | null;
-  /** With `status: 'failed'`: `suppressed` (the address bounced or complained before) or `failed`. */
-  error: 'suppressed' | 'failed' | (string & {}) | null;
+  /** Why a failed message could not be delivered. */
+  error:
+    | 'suppressed'
+    | 'unsafe_link'
+    | 'sender_domain_unverified'
+    | 'unconfirmed_timeout'
+    | 'flow_cancelled'
+    | 'failed'
+    | (string & {})
+    | null;
   sentAt: IsoDateTime | null;
   createdAt: IsoDateTime;
 }
 
 export interface SendEmailInput {
+  /** Refuse delivery if the saved address changed after you opened the contact. */
+  expectedEmail?: string;
   /** Up to 200 characters. */
   subject: string;
   /** Plain text, up to 20,000 characters. Links become clickable; it's sent as text and HTML. */
@@ -75,11 +87,20 @@ export type MailDomainStatus = 'pending' | 'verified' | 'failed';
 
 /** A DNS record to publish at the domain's DNS host. */
 export interface MailDnsRecord {
-  type: 'CNAME' | 'TXT';
+  type: 'CNAME' | 'TXT' | 'MX';
   /** e.g. `abc123._domainkey.cafeluna.com`. */
   name: string;
   /** e.g. `abc123.dkim.amazonses.com`. */
   value: string;
+  /** MX records only (`10`). */
+  priority?: number;
+  /**
+   * `ownership` (the workspace TXT), `dkim` (three CNAMEs), `bounce` (an MX and an SPF TXT on
+   * `zixip-bounce.{domain}`) or `dmarc` (a starting policy, only when the domain has none).
+   */
+  purpose?: 'ownership' | 'dkim' | 'bounce' | 'dmarc';
+  /** Recommended for inbox placement, not needed to send: the bounce and DMARC records. */
+  optional?: boolean;
 }
 
 /** A domain the workspace sends from. */
@@ -87,7 +108,10 @@ export interface MailDomain {
   id: string;
   domain: string;
   status: MailDomainStatus;
-  /** Publish the workspace ownership TXT record and the DKIM CNAME records. */
+  /**
+   * The DNS records still to publish: the ownership TXT and the DKIM CNAMEs (required), and the
+   * bounce domain and DMARC records (`optional`, dropped once they're in place).
+   */
   records: MailDnsRecord[];
   verifiedAt: IsoDateTime | null;
   lastCheckedAt: IsoDateTime | null;
@@ -228,9 +252,71 @@ export class MailDomains extends APIResource {
   }
 }
 
+export type MailFlowEvent =
+  | 'form_received'
+  | 'order_received'
+  | 'deal_won'
+  | 'order_confirmed'
+  | 'order_preparing'
+  | 'order_ready'
+  | 'order_shipped'
+  | 'order_delivered'
+  | 'order_collected'
+  | 'order_cancelled'
+  | 'order_return'
+  | 'order_payment'
+  | 'order_refund';
+
+export interface MailFlowDraftInput {
+  subject: string;
+  body: string;
+  /** A verified sender address. Omit for the shared address. */
+  from?: string | null;
+  /** Current rule version from list(), or null if the event has no rule yet. */
+  version?: string | null;
+  /** To replace a pending draft, supply its id from list(). */
+  draftId?: string | null;
+}
+
+export interface MailFlowDraft extends Required<MailFlowDraftInput> {
+  event: MailFlowEvent;
+  draftId: string;
+  /** Opens the exact draft in the owner's dashboard. The link grants no access. */
+  reviewUrl: string;
+}
+
+export interface MailFlowSetup {
+  flows: { event: MailFlowEvent; enabled: boolean; version: string }[];
+  drafts: MailFlowDraft[];
+}
+
+/** Owner-authorized setup. The SDK cannot send mail or enable an event through this resource. */
+export class MailFlows extends APIResource {
+  /** See saved rule status and pending drafts. Requires the workspace owner's write connection. */
+  list(options?: RequestOptions): Promise<MailFlowSetup> {
+    return this.getJson('/mail/flow-drafts', undefined, options);
+  }
+
+  /** Prepare a draft for review. The owner decides whether it should go live. */
+  async draft(
+    event: MailFlowEvent,
+    body: MailFlowDraftInput,
+    options?: RequestOptions,
+  ): Promise<MailFlowDraft> {
+    const res = await this.send<{ draft: MailFlowDraft }>(
+      'PUT',
+      path`/mail/flow-drafts/${event}`,
+      { body },
+      options,
+    );
+    return res.draft;
+  }
+}
+
 /** `zixip.mail`: CRM email settings and sender domains. */
 export class Mail extends APIResource {
   readonly domains = new MailDomains(this.core);
+  readonly flows = new MailFlows(this.core);
 
   /**
    * This month's usage, the default From address and the sender domains.

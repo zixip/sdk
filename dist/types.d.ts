@@ -5,7 +5,7 @@
  * Conventions: timestamps are ISO 8601 strings (`2026-12-02T15:04:05.000Z`); ids are UUIDs except
  * user ids (opaque strings). Inputs that take an instant accept a `Date` or an ISO string.
  */
-import type { MenuBlockProps, PageBlockPropsMap, PageBlockType, PageSeo, PageTheme } from './page-blocks.gen.ts';
+import type { MenuBlockProps, PageBlockCover, PageBlockPropsMap, PageBlockType, PageSeo, PageTheme } from './page-blocks.gen.ts';
 /** An ISO 8601 timestamp as the API sends it. */
 export type IsoDateTime = string;
 /** `YYYY-MM-DD`. */
@@ -16,7 +16,9 @@ export type Brand = 'zixip' | 'untura';
 /** Every permission string the API knows. API keys get a subset (see {@link KeyScope}). */
 export type Permission = KnownPermission | (string & {});
 /** The workspace permissions this SDK version knows by name. */
-export type KnownPermission = 'link:read' | 'link:write' | 'link:publish' | 'page:read' | 'page:write' | 'page:publish' | 'lead:read' | 'lead:write' | 'lead:export' | 'lead:capture' | 'analytics:read' | 'member:manage' | 'billing:read' | 'billing:manage' | 'org:transfer' | 'org:delete' | 'entry_point:claim' | 'entry_point:transfer' | 'apikey:manage' | 'integration:manage' | 'inventory:read' | 'inventory:assign' | 'inventory:configure_unclaimed' | 'batch:verify'
+export type KnownPermission = 'link:read' | 'link:write' | 'link:publish' | 'page:read' | 'page:write' | 'page:publish'
+/** Opening a private site as a member (every role). */
+ | 'site:view' | 'record:read' | 'record:write' | 'record:manage' | 'lead:read' | 'lead:write' | 'lead:export' | 'lead:capture' | 'analytics:read' | 'member:manage' | 'billing:read' | 'billing:manage' | 'org:transfer' | 'org:delete' | 'entry_point:claim' | 'entry_point:transfer' | 'apikey:manage' | 'integration:manage' | 'inventory:read' | 'inventory:assign' | 'inventory:configure_unclaimed' | 'batch:verify'
 /** CRM setup: pipeline stages, newsletter settings, booking setup. */
  | 'crm:manage'
 /** Sending newsletters to many contacts at once. */
@@ -29,8 +31,8 @@ export type KnownPermission = 'link:read' | 'link:write' | 'link:publish' | 'pag
 export type KeyAccess = 'public' | 'read' | 'write';
 /** Permissions of each key access level (intersected with its creator's current permissions). */
 export declare const KEY_SCOPES: {
-    readonly read: readonly ["link:read", "page:read", "lead:read", "analytics:read"];
-    readonly write: readonly ["link:read", "page:read", "lead:read", "analytics:read", "link:write", "link:publish", "page:write", "page:publish", "lead:write", "lead:capture", "integration:manage", "crm:manage", "mail:broadcast"];
+    readonly read: readonly ["link:read", "page:read", "lead:read", "record:read", "analytics:read"];
+    readonly write: readonly ["link:read", "page:read", "lead:read", "record:read", "record:write", "record:manage", "analytics:read", "link:write", "link:publish", "page:write", "page:publish", "lead:write", "lead:capture", "integration:manage", "crm:manage", "mail:broadcast"];
     /** Publishable: only adds leads, so it can sit in a public page. */
     readonly public: readonly ["lead:capture"];
 };
@@ -92,7 +94,7 @@ export type RoutingRule = {
     after?: string;
     /** Until this instant (ISO with offset). */
     before?: string;
-    /** Weekly hours: `days` 0 (Sunday) to 6, `from`/`to` as `HH:MM` in `timezone`. */
+    /** Weekly hours: `days` 0 (Monday) to 6 (Sunday), `from`/`to` as `HH:MM` in `timezone`. */
     weekly?: {
         timezone: string;
         days: number[];
@@ -151,6 +153,8 @@ export type PageBlock<T extends PageBlockType = PageBlockType> = {
         id: string;
         type: K;
         props: PageBlockPropsMap[K];
+        /** Optional image above this section. For the profile header use props.cover and the theme. */
+        cover?: K extends 'header' ? never : PageBlockCover;
         /** Kept in the document but off the published page. */
         hidden?: boolean;
         /** Off the page and out of the editor's list until restored. */

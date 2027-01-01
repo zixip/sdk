@@ -95,6 +95,15 @@ function mockApi() {
 }
 
 describe('readSiteDir', () => {
+  test('even a skipped or invalid path cannot print a credential', async () => {
+    const token = 'ut_oac_' + 'd'.repeat(43);
+    const bad = await mkdtemp(join(dir, '.invalid-'));
+    await writeFile(join(bad, token + '.unknown'), '');
+    const error = await readSiteDir(bad, { skipUnsupported: true }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ details: { reason: 'site_secret' } });
+    expect(String(error) + JSON.stringify(error)).not.toContain(token);
+  });
+
   test('walks the folder, leaving out hidden files and node_modules', async () => {
     const read = await readSiteDir(dir, { skipUnsupported: true });
     expect(read.files.map((f) => f.path)).toEqual([
@@ -201,6 +210,35 @@ describe('inspectSiteFiles', () => {
     expect(warnings[0]!.message).toContain('formspree.io');
     expect(warnings[1]!.message).toContain('/contact.php');
   });
+
+  test('copied CRM records and, on a site that declares access, HTML built from strings', () => {
+    const people = Array.from(
+      { length: 25 },
+      (_, i) =>
+        `{"name":"Lead ${i}","email":"lead${i}@example.com","phone":"+57 300 555 ${1000 + i}"}`,
+    );
+    const files = [
+      { path: 'index.html', content: '<p>Write to hello@cafe.com or +57 300 123 4567</p>' },
+      { path: 'data/contacts.json', content: `[${people.join(',')}]` },
+      { path: 'app.js', content: 'row.innerHTML = `<td>${c.name}</td>`;' },
+    ];
+    const plain = inspectSiteFiles(files);
+    expect(plain.map((w) => `${w.path} ${w.kind}`)).toEqual(['data/contacts.json copied_records']);
+    expect(plain[0]!.message).toContain('26 email addresses and 26 phone numbers');
+    expect(inspectSiteFiles(files, { access: true }).map((w) => `${w.path} ${w.kind}`)).toEqual([
+      'app.js inner_html',
+      'data/contacts.json copied_records',
+    ]);
+    // A business site's own address and number are not copied records.
+    expect(inspectSiteFiles([files[0]!])).toEqual([]);
+    // Retina images and versioned files look like addresses but are file names.
+    const images = Array.from(
+      { length: 30 },
+      (_, i) => `<img src="img/photo${i}@2x.png"><img src="img/hero${i}@3x.webp">`,
+    ).join('');
+    const scripts = '<script src="vendor/lib@1.2.3.min.js"></script><link href="a@2x.css">';
+    expect(inspectSiteFiles([{ path: 'index.html', content: images + scripts }])).toEqual([]);
+  });
 });
 
 describe('deployDir', () => {
@@ -259,7 +297,8 @@ describe('zixip CLI', () => {
       process.stdout.write = write;
       process.stderr.write = writeErr;
       globalThis.fetch = fetchBefore;
-      process.env = saved;
+      for (const k of Object.keys(env)) delete process.env[k];
+      Object.assign(process.env, saved);
     }
   }
 
@@ -291,6 +330,55 @@ describe('zixip CLI', () => {
     // No public-then-private switch after the files are live.
     expect(result.calls.some((c) => c.method === 'PATCH')).toBe(false);
     expect(result.out).toContain('Private: only signed-in members');
+  });
+
+  test('member tools require private access, check scripts offline, and publish exact permissions', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'zixip-tool-'));
+    const index = join(root, 'index.html');
+    const env = { ZIXIP_API_KEY: undefined };
+    const cmd = ['deploy', root, '--site', 'cafeluna'];
+    try {
+      for (const flags of [
+        ['--access', 'lead:read'],
+        ['--private', '--access', 'lead:export'],
+        ['--private', '--public', '--access', 'lead:read'],
+      ]) {
+        const r = await run([...cmd, ...flags], env);
+        expect(r.code).toBe(2);
+        expect(r.err).toContain('--access');
+        expect(r.calls).toHaveLength(0);
+      }
+      const args = [
+        ...cmd,
+        '--private',
+        '--access',
+        'lead:read,lead:write',
+        '--access',
+        'lead:read',
+      ];
+      await writeFile(index, '<!doctype html>\n<script>alert(1)</script>');
+      const bad = await run([...args, '--dry-run'], env);
+      expect(bad.code).toBe(1);
+      expect(bad.err).toContain('index.html line 2');
+      expect(bad.calls).toHaveLength(0);
+      await writeFile(
+        index,
+        '<script src="/_zixip/sdk/core.js"></script><script src="app.js"></script>',
+      );
+      await writeFile(join(root, 'app.js'), 'el.innerHTML = message;');
+      const check = await run([...args, '--dry-run', '--json'], env);
+      expect(check.code).toBe(0);
+      expect(check.calls).toHaveLength(0);
+      expect(JSON.parse(check.out)).toMatchObject({ files: 2, warnings: [{ kind: 'inner_html' }] });
+      const go = await run(args, { ZIXIP_API_KEY: KEY });
+      expect(go.code).toBe(0);
+      expect(go.calls.find((c) => c.path.endsWith('/deploy'))?.body).toMatchObject({
+        access: ['lead:read', 'lead:write'],
+      });
+      expect(go.out).toContain('innerHTML');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   test('deploy finds the build folder, sets Tag Manager and prints warnings', async () => {

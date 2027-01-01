@@ -3,7 +3,7 @@
  * orders, form responses, products, links, pages, sites, team, daily analytics). Built in the
  * background; download it within 2 days. Needs what a read key holds (`link:read`, `page:read`,
  * `lead:read`, `analytics:read`); teammates' emails go in only for someone who manages the team,
- * so a key's export lists names and roles. One at a time per workspace, up to 10 a day.
+ * so a key's export lists names and roles. Private records and photos are only in manager exports from the dashboard. One at a time per workspace, up to 10 a day.
  *
  * Single areas download directly: `contacts.exportCsv()`, `deals.exportCsv()`,
  * `tasks.exportCsv()`, `orders.exportCsv()`, `pages.export(id)`.

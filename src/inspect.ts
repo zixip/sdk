@@ -17,7 +17,11 @@ export type SiteWarningKind =
   /** A pasted Meta Pixel snippet. */
   | 'meta_pixel'
   /** WordPress's dynamic endpoints (comments, AJAX, REST). */
-  | 'wordpress';
+  | 'wordpress'
+  /** Many email addresses or phone numbers in the files: CRM records copied in (ADR-0027). */
+  | 'copied_records'
+  /** On a site that declares access: code builds HTML from strings (`innerHTML`, …). */
+  | 'inner_html';
 
 export interface SiteWarning {
   kind: SiteWarningKind;
@@ -28,6 +32,8 @@ export interface SiteWarning {
 
 const TEXT = /\.(html?|m?js)$/i;
 const HTML = /\.html?$/i;
+/** Data files a page reads, where copied records would sit too. */
+const DATA = /\.(json|txt|xml|csv)$/i;
 /** Don't scan huge bundles: a regex over 5 MB of minified JS is slow and finds noise. */
 const MAX_SCAN_BYTES = 2 * 1024 * 1024;
 
@@ -98,17 +104,63 @@ const CHECKS: { kind: SiteWarningKind; html?: boolean; test: RegExp; message: st
   },
 ];
 
+/** This many distinct addresses or numbers across a version's files look like copied records. */
+const COPIED_RECORDS_MIN = 20;
+const EMAIL_RE = /[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}/gi;
+/** `logo@2x.png`, `chunk@1.2.js`: file names, not addresses. */
+const FILE_EXT_RE =
+  /\.(?:png|jpe?g|webp|gif|svg|avif|ico|bmp|tiff?|heic|js|mjs|cjs|ts|map|css|json|html?|xml|txt|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|pdf|zip|wasm)$/i;
+/** `tel:` links and international numbers (`+57 300 123 4567`). */
+const PHONE_RE = /tel:\+?[\d\s().-]{7,20}|\+\d{1,3}[\s.-]?\(?\d{2,4}\)?(?:[\s.-]?\d{2,4}){2,3}/g;
+/** Code that turns a string into markup. */
+const INNER_HTML_RE =
+  /\.(?:innerHTML|outerHTML)\s*\+?=|\binsertAdjacentHTML\s*\(|\bdocument\.write(?:ln)?\s*\(/;
+
+/** Adds the text's new email addresses and phone numbers to the sets; returns how many. */
+function countRecords(text: string, emails: Set<string>, phones: Set<string>): number {
+  let added = 0;
+  for (const [match] of text.matchAll(EMAIL_RE)) {
+    const email = match.toLowerCase();
+    if (FILE_EXT_RE.test(email) || emails.has(email)) continue;
+    emails.add(email);
+    added++;
+  }
+  for (const [match] of text.matchAll(PHONE_RE)) {
+    const digits = match.replace(/\D/g, '');
+    if (digits.length < 7 || phones.has(digits)) continue;
+    phones.add(digits);
+    added++;
+  }
+  return added;
+}
+
+export interface InspectOptions {
+  /**
+   * The version declares access (`deploy … access`): its code acts as the member, so code that
+   * builds HTML from strings is worth a warning (names in the CRM are written by strangers).
+   */
+  access?: boolean;
+}
+
 /** What will break on a hosted site, file by file (one warning per kind per file). */
 export function inspectSiteFiles(
   files: readonly { path: string; content: Uint8Array | string }[],
+  options: InspectOptions = {},
 ): SiteWarning[] {
   const warnings: SiteWarning[] = [];
+  const emails = new Set<string>();
+  const phones = new Set<string>();
+  let mostRecords = { path: '', count: 0 };
   const decoder = new TextDecoder();
   for (const file of files) {
-    if (!TEXT.test(file.path)) continue;
+    const code = TEXT.test(file.path);
+    if (!code && !DATA.test(file.path)) continue;
     const size = typeof file.content === 'string' ? file.content.length : file.content.byteLength;
     if (size > MAX_SCAN_BYTES) continue;
     const text = typeof file.content === 'string' ? file.content : decoder.decode(file.content);
+    const count = countRecords(text, emails, phones);
+    if (count > mostRecords.count) mostRecords = { path: file.path, count };
+    if (!code) continue;
     const html = HTML.test(file.path);
     const seen = new Set<SiteWarningKind>();
     const add = (w: SiteWarning) => {
@@ -121,6 +173,21 @@ export function inspectSiteFiles(
       if (check.html && !html) continue;
       if (check.test.test(text)) add({ kind: check.kind, path: file.path, message: check.message });
     }
+    if (options.access && INNER_HTML_RE.test(text)) {
+      add({
+        kind: 'inner_html',
+        path: file.path,
+        message:
+          'The code builds HTML from strings (innerHTML, insertAdjacentHTML or document.write). Names and messages in your contacts are written by strangers, so render records with data-zixip-field (Zixip.attachData) or textContent instead.',
+      });
+    }
+  }
+  if (emails.size >= COPIED_RECORDS_MIN || phones.size >= COPIED_RECORDS_MIN) {
+    warnings.push({
+      kind: 'copied_records',
+      path: mostRecords.path,
+      message: `The files hold ${emails.size} email addresses and ${phones.size} phone numbers: this looks like copied CRM data. Copies go stale, every visitor sees them whatever their role, and they stay in the version history. Read records live instead: a private site deployed with access ['lead:read'] and Zixip.attachData() or Zixip.forSite().contacts.list().`,
+    });
   }
   return warnings;
 }

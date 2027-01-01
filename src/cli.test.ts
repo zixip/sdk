@@ -1,9 +1,10 @@
 /** The `zixip` command: login and config, friendly errors, exit codes, and the new commands. */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type CliDeps, main } from './cli-main.ts';
+import { refreshSignIn } from './cli-login.ts';
 
 const ORG = '0193a5b4-0000-7000-8000-000000000001';
 const KEY = 'zx_live_abcd1234_secret';
@@ -126,9 +127,45 @@ describe('login', () => {
     );
     expect(sites.code).toBe(0);
     expect(new Headers(sites.calls[0]!.init.headers).get('authorization')).toBe(`Bearer ${KEY}`);
+    expect(sites.calls[0]?.init.redirect).toBe('manual');
+    for (const other of [
+      'https://other.example/api',
+      'https://app.zixip.com/alternate',
+      'http://localhost:3000/api',
+    ]) {
+      const blocked = await run(['sites', '--base-url', other]);
+      expect(blocked.code).toBe(2);
+      expect(blocked.calls).toHaveLength(0);
+      expect(blocked.err).not.toContain(KEY);
+    }
 
     expect((await run(['logout'])).code).toBe(0);
     expect((await run(['sites'])).code).toBe(2);
+  });
+
+  test('allows an explicit dev API without forwarding environment credentials across addresses', async () => {
+    for (const other of [
+      'http://other.example/api',
+      'https://user@api.example/',
+      'https://api.example/api?config=x',
+      'ftp://localhost/api',
+      'not a URL',
+    ]) {
+      const r = await run(['sites', '--base-url', other, '--api-key', KEY]);
+      expect(r.code).toBe(2);
+      expect(r.calls).toHaveLength(0);
+    }
+    const local = 'http://localhost:3000/api';
+    const env = { ZIXIP_API_KEY: KEY, ZIXIP_BASE_URL: local + '/' };
+    const ok = await run(['login', '--key', '--base-url', local], [], {
+      env,
+      configFile: join(dir, 'local.json'),
+    });
+    expect(ok.code).toBe(0);
+    expect(ok.calls[0]?.url).toBe(local + '/key');
+    const refused = await run(['sites', '--base-url', 'https://other.example/api'], [], { env });
+    expect(refused.code).toBe(2);
+    expect(refused.calls).toHaveLength(0);
   });
 
   test('refuses a publishable key', async () => {
@@ -166,6 +203,73 @@ describe('commands', () => {
     const set = await run(['links', 'set', 'ab12cd', 'cafe.co/new', '--api-key', KEY], linkRoutes);
     expect(set.code).toBe(0);
     expect(set.out).toBe('zixip.to/AB12CD now goes to https://cafe.co/new\n');
+  });
+
+  test('orders get and update keep the seller-approved version, reject incomplete files, and list by task', async () => {
+    const id = '0193a5b4-0000-7000-8000-000000000010';
+    const file = join(dir, 'order-change.json');
+    const receipt = { version: 6, change: { action: 'payment', amountMinor: 250, method: 'cash' } };
+    const order = {
+      id,
+      version: 6,
+      stage: 'preparing',
+      number: 18,
+      status: 'confirmed',
+      balance: { state: 'partial' },
+    };
+    const routes: Route[] = [
+      (url, init) => {
+        if (url.pathname.endsWith('/orders')) {
+          expect(url.searchParams.get('stage')).toBe('preparing');
+          expect(url.searchParams.get('attention')).toBe('balance_due');
+          return Response.json({ orders: [order], nextCursor: null, canWrite: true });
+        }
+        if (url.pathname.endsWith('/orders/' + id)) return Response.json({ order });
+        if (url.pathname.endsWith('/orders/' + id + '/updates')) {
+          expect(init.method).toBe('POST');
+          expect(typeof init.body === 'string' && JSON.parse(init.body)).toEqual(receipt);
+          expect(new Headers(init.headers).has('idempotency-key')).toBe(true);
+          return Response.json({ order: { ...order, version: 7 } });
+        }
+      },
+    ];
+    const issue = (...args: string[]) =>
+      run(['orders', ...args, '--json', '--api-key', KEY], routes);
+    expect(
+      JSON.parse((await issue('--stage', 'preparing', '--attention', 'balance_due')).out),
+    ).toEqual([order]);
+    expect((await issue('--stage', 'unknown')).code).toBe(2);
+    expect(JSON.parse((await issue('get', id)).out)).toEqual(order);
+    await writeFile(file, JSON.stringify(receipt.change));
+    expect((await issue('update', id, file)).code).toBe(2);
+    await writeFile(file, JSON.stringify(receipt));
+    expect(JSON.parse((await issue('update', id, file)).out).version).toBe(7);
+  });
+
+  test('email-flows cannot set recipients, send now or enable a rule', async () => {
+    const draft = [
+      'email-flows',
+      'draft',
+      'order_received',
+      '--subject',
+      'Order received',
+      '--body',
+      'Thank you',
+    ];
+    for (const argv of [
+      ['email-flows', 'enable', 'deal_won'],
+      [...draft, '--to', 'x@example.com'],
+      [...draft, '--send'],
+      [...draft, '--enabled'],
+      [...draft, '--rule-version', 'old'],
+      [...draft, '--draft-id', 'old'],
+      [...draft, 'extra'],
+      ['email-flows', 'draft', 'unknown', '--subject', 'X', '--body', 'Y'],
+    ]) {
+      const result = await run([...argv, '--api-key', KEY]);
+      expect(result.code).toBe(2);
+      expect(result.calls).toHaveLength(0);
+    }
   });
 
   test('--json prints the answer as JSON only', async () => {
@@ -211,7 +315,9 @@ describe('commands', () => {
       ['sites', 'rollback', 'cafe', '--api-key', KEY],
       [
         (u) =>
-          u.pathname.endsWith('/sites') ? Response.json({ sites: [site], max: 1 }) : undefined,
+          u.pathname.endsWith('/sites')
+            ? Response.json({ sites: [site], max: 1, canWrite: true })
+            : undefined,
         (u) => (u.pathname.endsWith('/sites/s1') ? Response.json({ site }) : undefined),
         (u) => (u.pathname.endsWith('/versions/1/publish') ? Response.json({ site }) : undefined),
       ],
@@ -222,6 +328,28 @@ describe('commands', () => {
 });
 
 describe('zixip login through the browser', () => {
+  test('ignores malformed token responses and never prints a remote error body', async () => {
+    const renew = (json: unknown, status = 200) =>
+      refreshSignIn(
+        'http://localhost:3000/api',
+        async () => Response.json(json, { status }),
+        'token',
+      );
+    const ok = { access_token: 'test', refresh_token: 'example' };
+    for (const data of [
+      null,
+      {},
+      { ...ok, refresh_token: 1 },
+      { ...ok, access_token: '' },
+      { ...ok, expires_in: 'unexpected' },
+    ]) {
+      await expect(renew(data)).rejects.toThrow('Invalid sign-in response');
+    }
+    await expect(renew({ error_description: 'untrusted' }, 400)).rejects.toThrow(
+      'Zixip refused the sign-in (HTTP 400).',
+    );
+  });
+
   test('opens the sign-in, waits for Allow on a loopback address, saves and refreshes the tokens', async () => {
     const file = join(dir, 'browser.json');
     let asked: URL | undefined;
@@ -229,6 +357,7 @@ describe('zixip login through the browser', () => {
     let n = 0;
     const fakeApi: CliDeps['fetch'] = async (url, init) => {
       const u = new URL(url);
+      if (u.pathname.startsWith('/api/oauth/')) expect(init.redirect).toBe('error');
       if (u.pathname === '/api/oauth/token') {
         const fields = new URLSearchParams(typeof init.body === 'string' ? init.body : '');
         tokenCalls.push(fields);
@@ -295,6 +424,13 @@ describe('zixip login through the browser', () => {
     expect(saved.signIn.access).toBe('zx_oat_access1');
     expect((await stat(file)).mode & 0o777).toBe(0o600);
 
+    const blocked = await run(['whoami'], [], {
+      configFile: file,
+      env: { ZIXIP_BASE_URL: 'https://other.example/api' },
+    });
+    expect(blocked.code).toBe(2);
+    expect(blocked.calls).toHaveLength(0);
+    expect(blocked.err).not.toContain(saved.signIn.refresh);
     // The next command trades the expiring pair first and uses the new access token.
     const seen: string[] = [];
     const next = await main(['whoami'], {
@@ -327,5 +463,55 @@ describe('zixip login through the browser', () => {
     });
     expect(revoked[0]).toContain('token=zx_ort_refresh2');
     expect(await stat(file).catch(() => null)).toBeNull();
+  });
+});
+
+describe('offline site and team tool starters', () => {
+  test.each([false, true])(
+    'makes a publishable folder without a key, private = %s',
+    async (tool) => {
+      const path = join(dir, tool ? 'team' : 'website');
+      const init = await run([
+        'init',
+        path,
+        '--lang',
+        'es',
+        '--name',
+        'Ana & <Studio>',
+        ...(tool ? ['--private'] : []),
+        '--json',
+      ]);
+      expect(init.code).toBe(0);
+      expect(init.calls).toHaveLength(0);
+      const access = tool ? ['lead:read'] : [];
+      expect(JSON.parse(init.out)).toMatchObject({
+        access,
+        visibility: tool ? 'private' : 'public',
+      });
+      const html = await readFile(join(path, 'index.html'), 'utf8');
+      expect(html).toContain('Ana &amp; &lt;Studio&gt;');
+      expect(html).toContain('lang="es"');
+      expect(html).toContain(tool ? 'Mis seguimientos pendientes' : 'Enviar mensaje');
+      expect(html).not.toContain('{{');
+      expect(html).not.toContain(KEY);
+      expect((await run(['init', path])).code).toBe(2);
+      expect(await readFile(join(path, 'index.html'), 'utf8')).toBe(html);
+      const check = await run([
+        'deploy',
+        path,
+        '--dry-run',
+        '--json',
+        ...(tool ? ['--private', '--access', access.join(',')] : []),
+      ]);
+      expect(check.code).toBe(0);
+      expect(check.calls).toHaveLength(0);
+      expect(JSON.parse(check.out)).toMatchObject({ access, files: 3, warnings: [] });
+    },
+  );
+
+  test('requires one new folder and supports only translated languages', async () => {
+    for (const args of [[], ['a', 'b'], [join(dir, 'wrong-lang'), '--lang', 'zz']]) {
+      expect((await run(['init', ...args])).code).toBe(2);
+    }
   });
 });

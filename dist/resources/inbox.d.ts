@@ -24,6 +24,11 @@ export interface InboxThread {
         email: string | null;
         phone: string | null;
     } | null;
+    /**
+     * The name given with the message when the contact goes by another one (people sharing a phone
+     * are one contact) or there is no contact. Null when it's the contact's own name.
+     */
+    submittedName: string | null;
     assignee: {
         id: string;
         name: string | null;

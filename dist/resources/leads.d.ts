@@ -1,9 +1,3 @@
-/**
- * Lead capture: what a website's contact form calls. Works with a **publishable key**
- * (`zx_pub_…`), which can only add leads, so it's safe in a public page's source; secret keys
- * with `lead:write` can call it too. The person lands in Contacts (matched by email, then phone),
- * with their message and answers on the timeline, and a follow-up for whoever made the key.
- */
 import type { RequestOptions } from '../http.ts';
 import { APIResource } from '../resource.ts';
 import type { ContactProfile, Lead } from './contacts.ts';

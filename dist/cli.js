@@ -15,4 +15,3 @@ for (const stream of [process.stdout, process.stderr]) {
 void main(process.argv.slice(2)).then((code) => {
     process.exitCode = code;
 });
-//# sourceMappingURL=cli.js.map

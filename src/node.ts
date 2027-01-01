@@ -9,13 +9,14 @@
  *   const zixip = new Zixip({ apiKey: process.env.ZIXIP_API_KEY });
  *   const { url } = await deployDir(zixip, './dist', { site: 'cafeluna', name: 'Café Luna' });
  *
- * The CLI does the same: `npx @zixip/sdk deploy ./dist --site cafeluna`.
+ * The CLI does the same: `zixip deploy ./dist --site cafeluna`.
  */
 import { createHash } from 'node:crypto';
 import { access, readFile, readdir } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import type { Zixip } from './client.ts';
 import { ValidationError } from './errors.ts';
+import { checkSiteFilename } from './site-files.ts';
 import type { RequestOptions } from './http.ts';
 import { SERVER_FILE, type SiteWarning, inspectSiteFiles } from './inspect.ts';
 import {
@@ -28,6 +29,14 @@ import {
 } from './resources/sites.ts';
 
 export { inspectSiteFiles, type SiteWarning, type SiteWarningKind } from './inspect.ts';
+export {
+  decodeSiteText,
+  strictScriptProblems,
+  siteCredentialError,
+  siteFileError,
+  siteTarget,
+  type StrictProblem,
+} from './site-files.ts';
 
 export interface ReadSiteDirOptions {
   /**
@@ -164,6 +173,7 @@ export async function readSiteDir(
   const unsupported: string[] = [];
   const paths: string[] = [];
   for (const rel of found) {
+    checkSiteFilename(rel);
     if (sitePath(rel)) paths.push(rel);
     else if (options.skipUnsupported) skipped.push(rel);
     else unsupported.push(rel);
@@ -248,5 +258,6 @@ export async function deployDir(
     { ...deploy, name: name ?? site, slug: site, files: read.files, hash: nodeSha256 },
     requestOptions,
   );
-  return { ...result, skipped: read.skipped, warnings: inspectSiteFiles(read.files) };
+  const warnings = inspectSiteFiles(read.files, { access: !!deploy.access?.length });
+  return { ...result, skipped: read.skipped, warnings };
 }

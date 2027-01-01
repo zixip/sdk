@@ -395,17 +395,15 @@ export class Links extends APIResource {
       });
     }
     // Loaded on demand so the client doesn't carry the QR encoder until it's used.
-    const { qrSvg } = await import('../qr.ts');
-    const design = link.qrDesign;
+    const { DEFAULT_LINK_QR, qrSvg } = await import('../qr.ts');
+    const design = link.qrDesign ?? DEFAULT_LINK_QR;
     return qrSvg(`HTTPS://${entry.host.toUpperCase()}/Q/${entry.key}`, {
-      ...(design && {
-        color: design.fg,
-        background: design.bg,
-        modules: design.modules,
-        finders: design.finders,
-        logo: design.logo,
-        frame: design.frame,
-      }),
+      color: design.fg,
+      background: design.bg,
+      modules: design.modules,
+      finders: design.finders,
+      logo: design.logo,
+      frame: design.frame,
       ...qr,
     });
   }

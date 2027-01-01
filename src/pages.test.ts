@@ -46,7 +46,7 @@ describe('page helpers', () => {
       ...base,
       blocks: [
         ...base.blocks,
-        { id: 'menu01', type: 'menu', props: { title: 'Menu', sections: [] } },
+        { id: 'menu01', type: 'menu', hidden: true, props: { title: 'Menu', sections: [] } },
       ],
     });
     await zixip.pages.editMenu(PAGE, {
@@ -55,6 +55,7 @@ describe('page helpers', () => {
     expect(puts[0]!.doc.blocks[1]).toEqual({
       id: 'menu01',
       type: 'menu',
+      hidden: true,
       props: {
         title: 'Menu',
         sections: [{ name: 'Coffee', items: [{ name: 'Latte', price: '', note: '' }] }],
@@ -79,5 +80,62 @@ describe('page helpers', () => {
     const { zixip, puts } = rig({ ...base, theme: { ...base.theme, icon: { type: 'photo' } } });
     await zixip.pages.setTheme(PAGE, { preset: 'night', icon: 'default' });
     expect(puts[0]!.doc.theme).toEqual({ preset: 'night', font: 'serif' });
+  });
+
+  test('setTheme sets a brand color, and default takes it off', async () => {
+    const { zixip, puts } = rig(base);
+    await zixip.pages.setTheme(PAGE, { brand: '#E8590C' });
+    expect(puts[0]!.doc.theme).toEqual({ preset: 'paper', font: 'serif', brand: '#E8590C' });
+    const branded = rig({ ...base, theme: { ...base.theme, brand: '#E8590C' } });
+    await branded.zixip.pages.setTheme(PAGE, { brand: 'default' });
+    expect(branded.puts[0]!.doc.theme).toEqual({ preset: 'paper', font: 'serif' });
+  });
+
+  test('theme artwork and layout can be customized or reset independently', async () => {
+    const look = {
+      header: 'illustrated',
+      coverArt: 'grove',
+      coverHeight: 'tall',
+      avatarStyle: 'logo',
+      cardStyle: 'flat',
+      cardCorners: 'small',
+      spacing: 'compact',
+      singleColumn: true,
+      showDetails: false,
+    } as const;
+    const initial = rig(base);
+    await initial.zixip.pages.setTheme(PAGE, look);
+    expect(initial.puts[0]!.doc.theme).toEqual({ ...base.theme, ...look });
+    const styled = rig({ ...base, theme: initial.puts[0]!.doc.theme });
+    await styled.zixip.pages.setTheme(PAGE, {
+      header: 'default',
+      coverArt: 'default',
+      singleColumn: false,
+    });
+    const saved = styled.puts[0]!.doc.theme;
+    expect(saved.header).toBeUndefined();
+    expect(saved.coverArt).toBeUndefined();
+    expect(saved).toMatchObject({ singleColumn: false, spacing: 'compact', showDetails: false });
+  });
+
+  test('setTheme sets a background, button color and fonts; default takes each away', async () => {
+    const { zixip, puts } = rig(base);
+    const look = {
+      background: { type: 'gradient', from: '#FDE68A', to: '#FBCFE8', angle: 135 },
+      buttonColor: '#1E3A8A',
+      fill: 'shadow',
+      headingFont: 'playfair-display',
+      bodyFont: 'inter',
+    } as const;
+    await zixip.pages.setTheme(PAGE, look);
+    expect(puts[0]!.doc.theme).toEqual({ preset: 'paper', font: 'serif', ...look });
+    const styled = rig({ ...base, theme: { ...base.theme, ...look } });
+    await styled.zixip.pages.setTheme(PAGE, {
+      background: 'default',
+      buttonColor: 'default',
+      headingFont: 'default',
+      bodyFont: 'default',
+    });
+    expect(styled.puts[0]!.doc.theme).toEqual({ preset: 'paper', font: 'serif', fill: 'shadow' });
   });
 });

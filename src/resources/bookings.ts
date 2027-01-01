@@ -58,6 +58,8 @@ export interface Booking {
   cancelledAt: IsoDateTime | null;
   cancelledBy: 'customer' | 'team' | null;
   cancelReason: string;
+  /** The team marked it as fake: cancelled, and not counted toward the plan's month. */
+  fake: boolean;
   createdAt: IsoDateTime;
   updatedAt: IsoDateTime;
 }
@@ -260,6 +262,20 @@ export class Bookings extends APIResource {
       'POST',
       path`/bookings/${bookingId}/cancel`,
       { body: params },
+      options,
+    );
+    return res.booking;
+  }
+
+  /**
+   * Marks a visitor's booking as fake, before it starts: it's cancelled, its time opens up and it
+   * stops counting toward the plan's month. Nobody is emailed.
+   */
+  async markFake(bookingId: string, options?: RequestOptions): Promise<Booking> {
+    const res = await this.send<{ booking: Booking }>(
+      'POST',
+      path`/bookings/${bookingId}/fake`,
+      {},
       options,
     );
     return res.booking;

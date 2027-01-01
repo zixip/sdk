@@ -16,17 +16,28 @@ export type SiteWarningKind =
 /** A pasted Meta Pixel snippet. */
  | 'meta_pixel'
 /** WordPress's dynamic endpoints (comments, AJAX, REST). */
- | 'wordpress';
+ | 'wordpress'
+/** Many email addresses or phone numbers in the files: CRM records copied in (ADR-0027). */
+ | 'copied_records'
+/** On a site that declares access: code builds HTML from strings (`innerHTML`, …). */
+ | 'inner_html';
 export interface SiteWarning {
     kind: SiteWarningKind;
     /** The file it was found in. */
     path: string;
     message: string;
 }
+export interface InspectOptions {
+    /**
+     * The version declares access (`deploy … access`): its code acts as the member, so code that
+     * builds HTML from strings is worth a warning (names in the CRM are written by strangers).
+     */
+    access?: boolean;
+}
 /** What will break on a hosted site, file by file (one warning per kind per file). */
 export declare function inspectSiteFiles(files: readonly {
     path: string;
     content: Uint8Array | string;
-}[]): SiteWarning[];
+}[], options?: InspectOptions): SiteWarning[];
 /** File types that mean server code: a site can't run them. */
 export declare const SERVER_FILE: RegExp;

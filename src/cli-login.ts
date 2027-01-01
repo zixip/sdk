@@ -42,27 +42,36 @@ async function tokenCall(
 ): Promise<SignInTokens> {
   const res = await fetch(url, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
     body: new URLSearchParams(fields).toString(),
   });
-  const body = (await res.json().catch(() => ({}))) as {
-    access_token?: string;
-    refresh_token?: string;
-    expires_in?: number;
-    error?: string;
-    error_description?: string;
-  };
-  if (!res.ok || !body.access_token || !body.refresh_token) {
+  const body: unknown = await res.json().catch(() => null);
+  if (!body || typeof body !== 'object') throw new SignInError('Invalid sign-in response.');
+  if (!res.ok) {
     throw new SignInError(
-      body.error === 'invalid_grant'
+      'error' in body && body.error === 'invalid_grant'
         ? 'Your sign-in ended (it was disconnected or expired). Run zixip login again.'
-        : `Zixip refused the sign-in: ${body.error_description ?? body.error ?? res.status}.`,
+        : `Zixip refused the sign-in (HTTP ${res.status}).`,
     );
   }
+  const seconds = 'expires_in' in body ? body.expires_in : 3600;
+  if (
+    !('access_token' in body) ||
+    typeof body.access_token !== 'string' ||
+    !body.access_token ||
+    !('refresh_token' in body) ||
+    typeof body.refresh_token !== 'string' ||
+    !body.refresh_token ||
+    typeof seconds !== 'number' ||
+    !(seconds > 0) ||
+    !Number.isFinite(seconds * 1000)
+  )
+    throw new SignInError('Invalid sign-in response.');
   return {
     access: body.access_token,
     refresh: body.refresh_token,
-    expiresAt: Date.now() + (body.expires_in ?? 3600) * 1000,
+    expiresAt: Date.now() + seconds * 1000,
   };
 }
 
@@ -120,7 +129,8 @@ export async function browserSignIn(options: BrowserSignInOptions): Promise<Sign
         return;
       }
       page(200, true, 'You can close this tab and go back to your terminal.');
-      const port = (server?.address() as { port: number } | null)?.port ?? 0;
+      const address = server?.address();
+      const port = address && typeof address !== 'string' ? address.port : 0;
       resolve({ code, redirect: `http://127.0.0.1:${port}/callback` });
     });
     server.on('error', reject);
@@ -193,6 +203,7 @@ export async function revokeSignIn(
   const { revoke } = endpoints(baseUrl);
   await fetch(revoke, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ token, client_id: CLI_CLIENT_ID }).toString(),
   }).catch(() => undefined);

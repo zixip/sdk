@@ -1,12 +1,17 @@
 /**
  * Wires plain HTML forms on any website to the CRM, with a publishable key:
  *
- *   <form data-zixip-form data-zixip-tags="landing">
- *     <input name="name"> <input name="email" type="email" required>
- *     <textarea name="message"></textarea> <button>Send</button>
+ *   <form method="post" data-zixip-form data-zixip-tags="landing">
+ *     <fieldset disabled>
+ *       <input name="name"> <input name="email" type="email" required>
+ *       <textarea name="message"></textarea> <button>Send</button>
+ *     </fieldset>
  *   </form>
- *   <script src="/_zixip/sdk.js"></script>   (a Zixip-hosted site; elsewhere https://app.zixip.com/api/sdk.js)
- *   <script>Zixip.attachForms({ publishableKey: 'zx_pub_…' })</script>
+ *   <script type="module">
+ *     import { attachForms } from 'https://app.zixip.com/api/sdk/contact.js';
+ *     attachForms({ publishableKey: 'zx_pub_…' });
+ *     document.querySelector('form[data-zixip-form] fieldset').disabled = false;
+ *   </script>
  *
  * On a Zixip-hosted site no key is needed: `Zixip.attachForms()` reads the page's
  * `<meta name="zixip-api">` and the site's own origin is its credential.
@@ -26,11 +31,12 @@
  * '@zixip/sdk/forms'` (its own entry, so server code never needs the DOM types); the `<script>`
  * build has it as `Zixip.attachForms`.
  */
+import { checkSiteOptions } from './site-options.ts';
 import { type ZixipOptions, siteMeta } from './base.ts';
 import { httpClientFor } from './http.ts';
 import type { Zixip } from './client.ts';
-import { ZixipError } from './errors.ts';
-import { type CaptureInput, type CaptureResult, Leads } from './resources/leads.ts';
+import { captureLead } from './capture.ts';
+import type { CaptureInput, CaptureResult, Leads } from './resources/leads.ts';
 
 export interface AttachFormOptions {
   /**
@@ -86,10 +92,8 @@ const SOCIAL_FIELDS: ReadonlySet<string> = new Set([
 ]);
 const HONEYPOT = '_hp';
 
-function labelOf(form: HTMLFormElement, field: Element, name: string): string {
-  const id = field.getAttribute('id');
-  const label =
-    (id ? form.querySelector(`label[for="${CSS.escape(id)}"]`) : null) ?? field.closest('label');
+function labelOf(field: Element & Partial<Pick<HTMLInputElement, 'labels'>>, name: string): string {
+  const label = field.labels?.[0] ?? field.closest('label');
   // A label wrapping its control: its own words only, not a select's options or a textarea's text.
   const copy = label?.cloneNode(true);
   if (copy instanceof Element) {
@@ -139,12 +143,12 @@ export function readForm(form: HTMLFormElement, options: AttachFormOptions = {})
     const field = form.elements.namedItem(name);
     const element = field instanceof Element ? field : null;
     if (!value.trim() || Object.keys(fields).length >= 30) continue;
-    const label = element ? labelOf(form, element, name) : name.slice(0, 80);
+    const label = element ? labelOf(element, name) : name.slice(0, 80);
     fields[label] = fields[label] ? `${fields[label]}, ${value}` : value.slice(0, 2000);
   }
   const consent = form.elements.namedItem('consent');
   if (consent instanceof HTMLInputElement && consent.checked) {
-    input.consentText = labelOf(form, consent, 'consent').slice(0, 1000);
+    input.consentText = labelOf(consent, 'consent').slice(0, 1000);
   }
   const signed = signatures.flatMap((el) => {
     const typed = el.value.trim();
@@ -154,7 +158,7 @@ export function readForm(form: HTMLFormElement, options: AttachFormOptions = {})
       el.dataset.zixipAgreement ?? form.querySelector('[data-zixip-agreement]')?.textContent ?? '';
     return [
       {
-        label: labelOf(form, el, el.name || 'signature'),
+        label: labelOf(el, el.name || 'signature'),
         name: typed.slice(0, 120),
         strokes,
         agreement: agreement.replaceAll(/\s+/g, ' ').trim().slice(0, 4000),
@@ -164,12 +168,12 @@ export function readForm(form: HTMLFormElement, options: AttachFormOptions = {})
   if (signed.length > 0) input.signatures = signed.slice(0, 2);
   const files = [...form.querySelectorAll<HTMLInputElement>('input[type=file]')].flatMap((el) => {
     const file = el.files?.[0];
-    return file && !el.disabled ? [{ label: labelOf(form, el, el.name || 'file'), file }] : [];
+    return file && !el.disabled ? [{ label: labelOf(el, el.name || 'file'), file }] : [];
   });
   if (files.length > 0) input.files = files.slice(0, 3);
   const newsletter = form.elements.namedItem('newsletter');
   if (newsletter instanceof HTMLInputElement && newsletter.checked) {
-    input.newsletter = labelOf(form, newsletter, 'newsletter').slice(0, 1000);
+    input.newsletter = labelOf(newsletter, 'newsletter').slice(0, 1000);
   }
   if (tags.length > 0) input.tags = [...new Set(tags)].slice(0, 5);
   if (Object.keys(fields).length > 0) input.fields = fields;
@@ -184,7 +188,7 @@ export function readForm(form: HTMLFormElement, options: AttachFormOptions = {})
 }
 
 /** The default lines, in the page's language (`<html lang>`, or the form's own `lang`). */
-const LINES = {
+const LINES: Record<string, { success: string; error: string }> = {
   en: {
     success: 'Thanks! We’ll be in touch soon.',
     error: 'That didn’t go through. Please try again.',
@@ -201,7 +205,7 @@ const LINES = {
 
 function defaultLine(form: HTMLFormElement, kind: 'success' | 'error'): string {
   const lang = (form.closest('[lang]')?.getAttribute('lang') ?? '').slice(0, 2).toLowerCase();
-  return (LINES[lang as keyof typeof LINES] ?? LINES.en)[kind];
+  return (LINES[lang] ?? LINES.en!)[kind];
 }
 
 function status(form: HTMLFormElement, text: string, error: boolean) {
@@ -209,9 +213,11 @@ function status(form: HTMLFormElement, text: string, error: boolean) {
   if (!line) {
     line = document.createElement('p');
     line.dataset.zixipStatus = '';
-    line.setAttribute('role', error ? 'alert' : 'status');
+    line.style.cssText =
+      'padding:.875em 1em;border-inline-start:3px solid currentColor;font-weight:600';
     form.append(line);
   }
+  line.setAttribute('role', error ? 'alert' : 'status');
   line.textContent = text;
 }
 
@@ -227,28 +233,24 @@ function addHoneypot(form: HTMLFormElement) {
   form.append(trap);
 }
 
-/** Capturing a lead needs no workspace id (the key or the site says which). */
-const noOrg = () =>
-  Promise.reject(new ZixipError({ code: 'missing_org_id', message: 'Forms only capture leads' }));
-
-/**
- * The given client, or one made for the publishable key or the hosted site. The forms module only
- * needs `leads.capture`, so it builds that alone and never loads the rest of the API client.
- */
-function clientFor(options: AttachFormOptions): Pick<Zixip, 'leads'> {
-  if (options.client) return options.client;
+/** Share just the capture function across every form. A supplied client keeps its own settings. */
+function captureFor(options: AttachFormOptions): Leads['capture'] {
+  if (options.client) return options.client.leads.capture.bind(options.client.leads);
+  if (options.publishableKey && !/^(?:zx|ut)_pub_/.test(options.publishableKey)) {
+    throw new TypeError('Forms accept only a publishable key.');
+  }
+  if (options.clientOptions) checkSiteOptions(options.clientOptions);
   const meta = options.publishableKey ? null : siteMeta();
   if (!options.publishableKey && !meta) {
-    throw new TypeError(
-      'attachForm needs a publishableKey or a client (none is needed on a Zixip-hosted site)',
-    );
+    throw new TypeError('attachForm needs a publishableKey or client outside a Zixip site');
   }
   const http = httpClientFor({
     ...options.clientOptions,
     maxRetries: 1,
-    ...(options.publishableKey ? { apiKey: options.publishableKey } : { baseUrl: meta!.apiUrl }),
+    apiKey: options.publishableKey,
+    ...(meta && { baseUrl: meta.apiUrl }),
   });
-  return { leads: new Leads({ http, orgId: noOrg }) };
+  return (input) => captureLead(http, input);
 }
 
 /**
@@ -256,7 +258,10 @@ function clientFor(options: AttachFormOptions): Pick<Zixip, 'leads'> {
  * @example Zixip.attachForm(document.querySelector('#contact'), { publishableKey: 'zx_pub_…' });
  */
 export function attachForm(form: HTMLFormElement, options: AttachFormOptions = {}): () => void {
-  const client = clientFor(options);
+  return bindForm(form, options, captureFor(options));
+}
+
+function bindForm(form: HTMLFormElement, options: AttachFormOptions, capture: Leads['capture']) {
   addHoneypot(form);
   let sending = false;
   const onSubmit = async (event: SubmitEvent) => {
@@ -267,7 +272,7 @@ export function attachForm(form: HTMLFormElement, options: AttachFormOptions = {
     if (button) button.disabled = true;
     form.setAttribute('aria-busy', 'true');
     try {
-      const result = await client.leads.capture(readForm(form, options));
+      const result = await capture(readForm(form, options));
       form.dispatchEvent(new CustomEvent('zixip:success', { detail: result }));
       if (options.onSuccess?.(result, form) !== false) {
         form.reset();
@@ -301,10 +306,10 @@ export function attachForms(options: AttachFormOptions = {}, selector = 'form[da
     );
     if (forms.length === 0) return;
     // One client for every form; a missing key or site fails here, once, not per form.
-    const shared = { ...options, client: clientFor(options) };
+    const capture = captureFor(options);
     for (const form of forms) {
       form.dataset.zixipAttached = '1';
-      attachForm(form, shared);
+      bindForm(form, options, capture);
     }
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);

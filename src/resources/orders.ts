@@ -3,8 +3,8 @@
  * Each order is what the buyer put in the cart, handed to you on WhatsApp, your own checkout page
  * or email, or paid online on your own Stripe account (`channel: 'online'`: the money goes to you;
  * Zixip never holds it). Move it as it happens: `confirmed` takes counted stock out of Inventory,
- * `paid` too (if it wasn't confirmed yet), `cancelled` or back to `new` puts it back. Online orders
- * follow their payment: paid (stock out), refunded in full (cancelled, stock back), or never paid.
+ * `paid` too (if it wasn't confirmed yet). Before dispatch, cancellation restores counted stock.
+ * After dispatch, only an inspected return can restore stock. Refunds do not restock items.
  *
  * Orders hold the buyer's details: reading needs `lead:read`, moving them `lead:write`.
  * Errors: `ConflictError` (confirming when stock ran out: `details.productId`, `details.stock`),
@@ -35,7 +35,69 @@ export type OrderPayment =
 /** How the buyer gets it. */
 export type OrderFulfilment = 'none' | 'delivery' | 'pickup';
 
+export type OrderStage = 'waiting' | 'preparing' | 'ready' | 'shipped' | 'delivered' | 'collected';
+export type OrderAttention = 'balance_due' | 'refund_due' | 'requests' | 'inspection';
+export type OrderTender = 'cash' | 'card' | 'transfer' | 'other';
+/** Zero-based positions in this order's immutable list of lines. */
+export type OrderQuantity = { line: number; qty: number };
+export type OrderChange =
+  | { action: 'preparing' | 'ready' }
+  | { action: 'shipped'; quantities: OrderQuantity[]; tracking?: string }
+  | {
+      action: 'delivered' | 'collected' | 'return_received' | 'return_declined';
+      quantities: OrderQuantity[];
+    }
+  | { action: 'inspected'; quantities: (OrderQuantity & { restock: number })[] }
+  | { action: 'payment' | 'refund'; amountMinor: number; method: OrderTender; reference?: string }
+  | { action: 'credit'; amountMinor: number; reference?: string }
+  | { action: 'reverse'; entryVersion: number };
+export type OrderUpdate = { version: number; change: OrderChange };
+export interface OrderAmounts {
+  state:
+    | 'unpriced'
+    | 'unpaid'
+    | 'partial'
+    | 'paid'
+    | 'refund_due'
+    | 'refunded'
+    | 'partially_refunded'
+    | 'void';
+  /** All balance fields are integer minor units. dueMinor is null for an unpriced line. */
+  receivedMinor: number;
+  refundedMinor: number;
+  creditedMinor: number;
+  netMinor: number;
+  dueMinor: number | null;
+  refundDueMinor: number;
+}
+export interface OrderActivity {
+  version: number;
+  action: OrderChange['action'] | OrderStatus | 'return_requested';
+  at: string;
+  actor: 'user' | 'staff' | 'customer' | 'system' | 'ai' | 'api_key';
+  actorId: string | null;
+  quantities?: (OrderQuantity & { restock?: number })[];
+  tracking?: string;
+  reference: string | null;
+  amountMinor?: number;
+  method?: OrderTender;
+  reversed?: 'payment' | 'refund' | 'credit';
+  reversedVersion?: number;
+}
+export interface OrderUnits {
+  shipped: number;
+  completed: number;
+  requested: number;
+  declined: number;
+  returned: number;
+  inspected: number;
+  restocked: number;
+}
+
 export interface OrderLine {
+  progress: OrderUnits;
+  /** Counted stock that can still be recovered through inspection. */
+  restockable: number;
   productId: string;
   /** The variant ordered, and its name then (`M / Red`). */
   variantId: string | null;
@@ -53,6 +115,11 @@ export interface OrderLine {
 
 export interface Order {
   id: string;
+  version: number;
+  stage: OrderStage;
+  balance: OrderAmounts;
+  /** Returned by get and update. Newest first, up to 30 entries. */
+  history?: { events: OrderActivity[]; nextVersion: number | null; reversible?: OrderActivity };
   /** #1, #2… per workspace: what the buyer's message says. */
   number: number;
   status: OrderStatus;
@@ -70,7 +137,7 @@ export interface Order {
   coupon: string | null;
   fulfilment: OrderFulfilment;
   payment: OrderPayment;
-  /** Major units refunded so far (online). */
+  /** Major units refunded so far. */
   refunded: number;
   /** The buyer, as they gave it (empty when the shop doesn't ask, or after erasure). */
   customer: {
@@ -97,6 +164,8 @@ export interface Order {
 }
 
 export interface OrderListParams {
+  stage?: OrderStage;
+  attention?: OrderAttention;
   status?: OrderStatus;
   /** Only orders whose money stands so (`pending` or `expired` shows abandoned checkouts). */
   payment?: OrderPayment;
@@ -120,6 +189,10 @@ export interface SalesSummary {
   byStatus: Record<OrderStatus, number>;
   /** Confirmed + paid, per currency (most orders have one). */
   revenue: { currency: string; total: number; totalText: string }[];
+  /** Priced orders placed in this period. Minor units by currency, including cancelled deposits still owed. */
+  balances: ({ currency: string } & Omit<OrderAmounts, 'state' | 'dueMinor'> & {
+      dueMinor: number;
+    })[];
   /** Most ordered products (not cancelled), by units. */
   top: { productId: string; name: string; qty: number }[];
   /** Orders per day (UTC), oldest first. */
@@ -156,8 +229,15 @@ export class Orders extends APIResource {
     return this.send<string>('GET', '/orders/export.csv', { responseType: 'text' }, options);
   }
 
-  async get(orderId: string, options?: RequestOptions): Promise<Order> {
-    const res = await this.getJson<{ order: Order }>(path`/orders/${orderId}`, undefined, options);
+  async get(
+    orderId: string,
+    options?: RequestOptions & { beforeVersion?: number },
+  ): Promise<Order> {
+    const res = await this.getJson<{ order: Order }>(
+      path`/orders/${orderId}`,
+      { beforeVersion: options?.beforeVersion },
+      options,
+    );
     return res.order;
   }
 
@@ -173,16 +253,31 @@ export class Orders extends APIResource {
     return res.summary;
   }
 
+  /** Apply a versioned fulfillment, inspection or bookkeeping entry. Never transfers money. */
+  async update(id: string, input: OrderUpdate, options?: RequestOptions): Promise<Order> {
+    const result = await this.send<{ order: Order }>(
+      'POST',
+      path`/orders/${id}/updates`,
+      { body: input, autoIdempotencyKey: true },
+      options,
+    );
+    return result.order;
+  }
+
   /**
    * Moves an order. `confirmed` and `paid` take counted stock out of Inventory; `cancelled` and
-   * `new` put it back.
+   * `new` put eligible stock back before dispatch. Use returns after handover.
    * @example await zixip.orders.setStatus(order.id, 'confirmed');
    */
-  async setStatus(orderId: string, status: OrderStatus, options?: RequestOptions): Promise<Order> {
+  async setStatus(
+    orderId: string,
+    status: OrderStatus,
+    options?: RequestOptions & { version?: number },
+  ): Promise<Order> {
     const res = await this.send<{ order: Order }>(
       'POST',
       path`/orders/${orderId}/status`,
-      { body: { status } },
+      { body: { status, version: options?.version } },
       options,
     );
     return res.order;

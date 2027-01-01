@@ -26,6 +26,7 @@ export interface CartSetup {
         note: string;
     } | null;
     coupons: boolean;
+    customerAccounts?: boolean;
     locale: 'en' | 'es';
 }
 export interface CartQuote {
@@ -60,6 +61,8 @@ export interface CartQuote {
 /** Why the API refused a quote or checkout (`zixip:error` detail too). */
 export type CartProblem = 'empty' | 'stock' | 'contact' | 'closed' | 'error' | 'coupon' | 'address' | 'fulfilment' | 'payment';
 export interface CartCheckoutInput {
+    /** Set false for a guest who skips the optional save link. */
+    offerAccount?: boolean;
     name?: string;
     phone?: string;
     email?: string;
@@ -71,6 +74,13 @@ export interface CartCheckoutInput {
     pay?: boolean;
     /** Where the buyer comes back to (default this page). */
     returnUrl?: string;
+}
+export interface CartOrder {
+    number: number;
+    online: boolean;
+    url: string | null;
+    /** If present, offer a separate save link. Never store the invitation or append it to checkout. */
+    accountUrl?: string;
 }
 interface Options {
     /** The API base (default: the site's `<meta name="zixip-api">`). */
@@ -105,11 +115,7 @@ export declare function cartQuote(input?: {
  */
 export declare function cartCheckout(input?: CartCheckoutInput & Options & {
     navigate?: boolean;
-}): Promise<{
-    number: number;
-    online: boolean;
-    url: string | null;
-}>;
+}): Promise<CartOrder>;
 /**
  * Sets up the page: `[data-zixip-add]` buttons, `[data-zixip-cart-count]`, `select[data-zixip-variant]`
  * and every `[data-zixip-cart]`. The core calls it by itself when the page has any of them.

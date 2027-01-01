@@ -2,7 +2,7 @@
 /**
  * A short link with a dynamic QR code: print the code, and change where it goes any time.
  *
- *   bun packages/sdk/examples/short-link-qr.ts https://cafe.example/menu
+ *   bun examples/short-link-qr.ts https://cafe.example/menu
  *
  * After publishing: `import { Zixip } from '@zixip/sdk'`.
  */

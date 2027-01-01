@@ -9,6 +9,7 @@
 // The page document's types are generated from the schema the API validates pages with.
 import type {
   MenuBlockProps,
+  PageBlockCover,
   PageBlockPropsMap,
   PageBlockType,
   PageSeo,
@@ -35,6 +36,11 @@ export type KnownPermission =
   | 'page:read'
   | 'page:write'
   | 'page:publish'
+  /** Opening a private site as a member (every role). */
+  | 'site:view'
+  | 'record:read'
+  | 'record:write'
+  | 'record:manage'
   | 'lead:read'
   | 'lead:write'
   | 'lead:export'
@@ -67,11 +73,14 @@ export type KeyAccess = 'public' | 'read' | 'write';
 
 /** Permissions of each key access level (intersected with its creator's current permissions). */
 export const KEY_SCOPES = {
-  read: ['link:read', 'page:read', 'lead:read', 'analytics:read'],
+  read: ['link:read', 'page:read', 'lead:read', 'record:read', 'analytics:read'],
   write: [
     'link:read',
     'page:read',
     'lead:read',
+    'record:read',
+    'record:write',
+    'record:manage',
     'analytics:read',
     'link:write',
     'link:publish',
@@ -131,7 +140,7 @@ export type RoutingRule =
       after?: string;
       /** Until this instant (ISO with offset). */
       before?: string;
-      /** Weekly hours: `days` 0 (Sunday) to 6, `from`/`to` as `HH:MM` in `timezone`. */
+      /** Weekly hours: `days` 0 (Monday) to 6 (Sunday), `from`/`to` as `HH:MM` in `timezone`. */
       weekly?: { timezone: string; days: number[]; from: string; to: string };
       target: Target;
     }
@@ -184,6 +193,8 @@ export type PageBlock<T extends PageBlockType = PageBlockType> = {
     id: string;
     type: K;
     props: PageBlockPropsMap[K];
+    /** Optional image above this section. For the profile header use props.cover and the theme. */
+    cover?: K extends 'header' ? never : PageBlockCover;
     /** Kept in the document but off the published page. */
     hidden?: boolean;
     /** Off the page and out of the editor's list until restored. */
